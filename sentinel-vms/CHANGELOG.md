@@ -1,28 +1,12 @@
 # Journal des modifications
 
-## 0.2.1
-- Protection de la base SQLite : les routes média ne servent plus le répertoire /data complet.
-- Migration unique des anciens paramètres JSON.
-- Test de connexion RTSP avec ffprobe et retour codec/résolution.
-- Fermeture explicite des connexions SQLite.
+## 0.3.1
+- Ajout d'une sonde de disponibilité RTSP et de lecture du codec/résolution.
+- Ajout de la capture instantanée JPEG depuis le direct.
+- Ajout de la suppression sécurisée d'une archive vidéo individuelle.
+- Ajout du manifeste PWA et d'un cache hors ligne limité à la coque de l'interface (les API et médias ne sont jamais mis en cache).
+- Conservation de l'architecture autonome FastAPI + FFmpeg + SQLite.
 
-## 0.2.0
-- Ajout du moteur FFmpeg.
-- Flux en direct HLS à la demande.
-- Enregistrement automatique en segments MP4 de cinq minutes.
-- Consultation des archives et rétention configurable de 1 à 90 jours.
-- Journal des événements techniques et état des services.
-- Interface de configuration RTSP étendue avec port, chemin, activation et enregistrement automatique.
-- Interface responsive et navigation opérationnelle.
-
-## 0.1.1
-- Correction du montage persistant : suppression du mapping addon_config vers /data, déjà réservé aux données privées de l'application par le Supervisor.
-- Incrément de version pour déclencher la mise à jour dans le magasin d'applications.
-
-## 0.1.0
-- Première structure Home Assistant App avec Ingress.
-- Interface web responsive sombre.
-- Navigation Vue générale, Mur vidéo, Caméras, Événements et Archives.
-- API locale de statut et configuration de deux caméras.
-- Stockage de configuration sous /data.
-- Aucun flux vidéo ni enregistrement actif à ce stade.
+## Limites de cette version
+- La détection d'événements, l'analyse IA, le PTZ ONVIF/IMOU, les préréglages, la vie privée automatique et le pilotage TV ne sont pas encore implémentés.
+- La compatibilité du direct H.265 et les performances doivent être validées sur les caméras et navigateurs réels.
