@@ -1,209 +1,130 @@
-import asyncio, json, logging, os, re, sqlite3, time
-from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+"""SENTINEL VMS – API web (FastAPI) servie via l'Ingress Home Assistant."""
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote
+from typing import Literal
+
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, IPvAnyAddress, field_validator
+from pydantic import BaseModel, Field, field_validator
 
-BASE = Path("/app/app")
-DATA = Path("/data")
-LIVE = DATA / "live"
-RECORDINGS = DATA / "recordings"
-EVENT_MEDIA = DATA / "events"
-DB = DATA / "sentinel.db"
-for folder in (DATA, LIVE, RECORDINGS, EVENT_MEDIA):
-    folder.mkdir(parents=True, exist_ok=True)
-os.chmod(DATA, 0o700)
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+from . import engine, ha, store
+
+VERSION = "0.4.0"
+BASE = Path(__file__).resolve().parent
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
-PROCESSES = {}
-LOCK = asyncio.Lock()
+store.init()
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
-DEFAULT_CAMERAS = [
-    ("rex3d", "IMOU Rex 3D", "Intérieur"),
-    ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
-]
 
-@contextmanager
-def db():
-    con = sqlite3.connect(DB, timeout=15)
-    con.row_factory = sqlite3.Row
+def install_card():
+    """Copie la carte Lovelace dans /config/www/sentinel (map: homeassistant_config) pour /local/sentinel/."""
+    src = BASE / "lovelace" / "sentinel-vms-card.js"
+    root = Path(os.getenv("SENTINEL_HA_CONFIG", "/homeassistant"))
+    if not root.is_dir():
+        return
     try:
-        yield con
-        con.commit()
-    except Exception:
-        con.rollback()
-        raise
-    finally:
-        con.close()
+        dst = root / "www" / "sentinel"
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / src.name).write_bytes(src.read_bytes())
+        log.info("Carte Lovelace installée : /local/sentinel/%s", src.name)
+    except OSError as exc:
+        log.warning("Carte Lovelace non installée : %s", exc)
 
-def init_db():
-    with db() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS cameras(
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT DEFAULT '',
-            ip TEXT DEFAULT '', port INTEGER DEFAULT 554, username TEXT DEFAULT '',
-            password TEXT DEFAULT '', rtsp_path TEXT DEFAULT '/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif',
-            enabled INTEGER DEFAULT 0, auto_record INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS events(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, kind TEXT NOT NULL,
-            message TEXT NOT NULL, created_at TEXT NOT NULL)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS event_media(event_id INTEGER PRIMARY KEY, snapshot TEXT, clip TEXT, category TEXT, analysis TEXT)""")
-        for cid, name, location in DEFAULT_CAMERAS:
-            con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at) VALUES(?,?,?,?,?)",
-                        (cid, name, location, now(), now()))
-        con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('retention_days','7')")
-    # Importer les éventuels réglages JSON de la version initiale.
-    legacy = DATA / "sentinel.json"
-    if legacy.exists():
-        try:
-            old = json.loads(legacy.read_text())
-            with db() as con:
-                for cam in old.get("cameras", []):
-                    if cam.get("id") in {x[0] for x in DEFAULT_CAMERAS}:
-                        con.execute("""UPDATE cameras SET name=?,location=?,ip=?,username=?,password=?,enabled=?,updated_at=?
-                            WHERE id=?""", (cam.get("name",""),cam.get("location",""),cam.get("ip",""),
-                            cam.get("username",""),cam.get("password",""),int(bool(cam.get("enabled"))),now(),cam["id"]))
-        except Exception:
-            log.warning("Legacy settings migration skipped")
-        else:
-            legacy.rename(DATA / "sentinel.json.migrated")
-    if DB.exists():
-        os.chmod(DB, 0o600)
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-def event(kind, message, camera_id=None):
-    with db() as con:
-        con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
-                    (camera_id, kind, message, now()))
-
-def camera_rows():
-    with db() as con:
-        return [dict(r) for r in con.execute("SELECT * FROM cameras ORDER BY rowid")]
-
-def public_camera(c):
-    return {k: c[k] for k in ("id","name","location","ip","port","username","rtsp_path","enabled","auto_record")} | {
-        "password_configured": bool(c.get("password")), "configured": bool(c.get("ip") and c.get("username") and c.get("password"))
-    }
-
-def rtsp_url(c):
-    user = quote(c["username"] or "", safe="")
-    password = quote(c["password"] or "", safe="")
-    auth = f"{user}:{password}@" if user or password else ""
-    path = c["rtsp_path"] or "/"
-    if not path.startswith("/"):
-        path = "/" + path
-    return f"rtsp://{auth}{c['ip']}:{int(c['port'])}{path}"
-
-def ffmpeg_ok():
-    return os.system("command -v ffmpeg >/dev/null 2>&1") == 0
-
-async def stop_process(key):
-    proc = PROCESSES.pop(key, None)
-    if proc and proc.returncode is None:
-        proc.terminate()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=4)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-
-async def start_process(key, args):
-    await stop_process(key)
-    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
-                                                stderr=asyncio.subprocess.DEVNULL)
-    PROCESSES[key] = proc
-    return proc
-
-async def start_live(camera_id):
-    async with LOCK:
-        c = next((x for x in camera_rows() if x["id"] == camera_id), None)
-        if not c:
-            raise HTTPException(404, "Caméra inconnue")
-        if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
-            raise HTTPException(400, "Activez et configurez la caméra (IP, identifiant et mot de passe).")
-        if not ffmpeg_ok():
-            raise HTTPException(503, "FFmpeg n'est pas installé dans cette version.")
-        outdir = LIVE / camera_id
-        outdir.mkdir(parents=True, exist_ok=True)
-        for f in outdir.glob("*"):
-            if f.is_file():
-                f.unlink(missing_ok=True)
-        args = ["ffmpeg","-hide_banner","-loglevel","error","-rtsp_transport","tcp","-i",rtsp_url(c),
-                "-map","0:v:0","-an","-c:v","copy","-f","hls","-hls_time","2","-hls_list_size","8",
-                "-hls_flags","delete_segments+append_list+omit_endlist",
-                "-hls_segment_filename",str(outdir/"seg_%06d.ts"),str(outdir/"index.m3u8")]
-        proc = await start_process("live:"+camera_id, args)
-        event("stream_started", f"Flux en direct demandé pour {c['name']}", camera_id)
-        return proc
-
-async def start_recording(camera_id):
-    async with LOCK:
-        c = next((x for x in camera_rows() if x["id"] == camera_id), None)
-        if not c or not c["enabled"] or not c["auto_record"] or not c["ip"] or not c["password"]:
-            return
-        if not ffmpeg_ok():
-            return
-        outdir = RECORDINGS / camera_id
-        outdir.mkdir(parents=True, exist_ok=True)
-        pattern = str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")
-        args = ["ffmpeg","-hide_banner","-loglevel","error","-rtsp_transport","tcp","-i",rtsp_url(c),
-                "-map","0:v:0","-an","-c:v","copy","-f","segment","-segment_time","300",
-                "-segment_atclocktime","1","-reset_timestamps","1","-strftime","1","-segment_format","mp4",pattern]
-        proc = await start_process("record:"+camera_id, args)
-        event("recording_started", f"Enregistrement automatique activé pour {c['name']}", camera_id)
-
-async def reconcile_recordings():
-    for c in camera_rows():
-        key = "record:"+c["id"]
-        proc = PROCESSES.get(key)
-        if c["enabled"] and c["auto_record"] and c["ip"] and c["password"]:
-            if proc is None or proc.returncode is not None:
-                try:
-                    await start_recording(c["id"])
-                except Exception as exc:
-                    log.warning("Recording start failed for %s: %s", c["id"], type(exc).__name__)
-        elif proc:
-            await stop_process(key)
-
-async def maintenance():
-    while True:
-        try:
-            await reconcile_recordings()
-            with db() as con:
-                days = int(con.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()[0])
-            cutoff = time.time() - days * 86400
-            for f in RECORDINGS.rglob("*.mp4"):
-                if f.stat().st_mtime < cutoff:
-                    f.unlink(missing_ok=True)
-            for key, proc in list(PROCESSES.items()):
-                if proc.returncode is not None:
-                    PROCESSES.pop(key, None)
-                    if key.startswith("record:"):
-                        event("recording_stopped", "Le processus d'enregistrement s'est arrêté", key.split(":",1)[1])
-        except Exception:
-            log.exception("Maintenance error")
-        await asyncio.sleep(20)
 
 @asynccontextmanager
 async def lifespan(app):
-    init_db()
-    task = asyncio.create_task(maintenance())
+    store.init()
+    install_card()
+    tasks = [asyncio.create_task(engine.fast_loop()), asyncio.create_task(engine.slow_loop())]
     yield
-    task.cancel()
-    for key in list(PROCESSES):
-        await stop_process(key)
+    for t in tasks:
+        t.cancel()
+    await engine.shutdown()
+
 
 app = FastAPI(title="SENTINEL VMS", docs_url=None, redoc_url=None, lifespan=lifespan)
-app.mount("/assets", StaticFiles(directory=str(BASE/"assets")), name="assets")
-app.mount("/media/live", StaticFiles(directory=str(LIVE)), name="live-media")
-app.mount("/media/recordings", StaticFiles(directory=str(RECORDINGS)), name="recording-media")
-app.mount("/media/events", StaticFiles(directory=str(EVENT_MEDIA)), name="event-media")
+
+
+# ---------------------------------------------------------------- mode invités
+def guest_mode():
+    ent = store.settings()["presence"]["guest_entity"]
+    return bool(ent) and ha.value(ent) == "on"
+
+
+def owner_only():
+    if guest_mode():
+        raise HTTPException(403, "Fonction indisponible en mode invités.")
+
+
+@app.middleware("http")
+async def guard_media(request: Request, call_next):
+    path = request.url.path
+    if guest_mode() and ("/media/recordings/" in path or "/media/events/" in path):
+        return JSONResponse({"detail": "Fonction indisponible en mode invités."}, status_code=403)
+    response = await call_next(request)
+    if "/api/" in path:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.mount("/assets", StaticFiles(directory=str(BASE / "assets")), name="assets")
+app.mount("/media/live", StaticFiles(directory=str(store.LIVE)), name="live-media")
+app.mount("/media/recordings", StaticFiles(directory=str(store.RECORDINGS)), name="recording-media")
+app.mount("/media/events", StaticFiles(directory=str(store.EVENT_MEDIA)), name="event-media")
+
+
+# ---------------------------------------------------------------- modèles
+def _entity_or_empty(v, domains=None):
+    v = (v or "").strip()
+    if v and not ha.valid_entity(v, domains):
+        raise ValueError(f"Entité Home Assistant invalide : {v}")
+    return v
+
+
+class PTZMap(BaseModel):
+    up: str = ""
+    down: str = ""
+    left: str = ""
+    right: str = ""
+
+    @field_validator("up", "down", "left", "right")
+    @classmethod
+    def v(cls, x):
+        return _entity_or_empty(x, {"button", "script"})
+
+
+class HAMap(BaseModel):
+    prefix: str = Field(default="", max_length=80)
+    motion: str = ""
+    privacy: str = ""
+    ptz: PTZMap = PTZMap()
+    presets: str = ""
+    night_vision: str = ""
+    storage: str = ""
+    status: str = ""
+    reboot: str = ""
+    time_sync: str = ""
+    switches: list[str] = Field(default_factory=list, max_length=40)
+
+    @field_validator("motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync")
+    @classmethod
+    def v(cls, x):
+        return _entity_or_empty(x)
+
+    @field_validator("switches")
+    @classmethod
+    def vs(cls, xs):
+        return [_entity_or_empty(x) for x in xs if x]
+
 
 class CameraUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
@@ -212,9 +133,14 @@ class CameraUpdate(BaseModel):
     port: int = Field(default=554, ge=1, le=65535)
     username: str = Field(default="", max_length=100)
     password: str = Field(default="", max_length=200)
-    rtsp_path: str = Field(default="/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif", max_length=500)
+    rtsp_path: str = Field(default=store.MAIN_PATH, max_length=500)
+    sub_path: str = Field(default=store.SUB_PATH, max_length=500)
     enabled: bool = False
     auto_record: bool = False
+    preload_sd: bool = False
+    color: str = Field(default="", max_length=20)
+    decor: str = Field(default="", max_length=400)
+    ha: HAMap = HAMap()
 
     @field_validator("ip")
     @classmethod
@@ -224,209 +150,744 @@ class CameraUpdate(BaseModel):
             raise ValueError("Adresse IP ou nom d'hôte invalide")
         return value
 
-    @field_validator("rtsp_path")
+    @field_validator("rtsp_path", "sub_path")
     @classmethod
     def validate_path(cls, value):
         value = value.strip()
+        if not value:
+            return value
         if not value.startswith("/"):
             value = "/" + value
         if "\r" in value or "\n" in value:
             raise ValueError("Chemin RTSP invalide")
         return value
 
-class SettingsUpdate(BaseModel):
-    retention_days: int = Field(ge=1, le=90)
+    @field_validator("color")
+    @classmethod
+    def validate_color(cls, value):
+        if value and not re.fullmatch(r"#[0-9a-fA-F]{3,8}", value):
+            raise ValueError("Couleur invalide")
+        return value
 
+
+class NewCamera(BaseModel):
+    id: str
+    name: str = Field(min_length=1, max_length=60)
+
+    @field_validator("id")
+    @classmethod
+    def v(cls, x):
+        if not ID_RE.match(x):
+            raise ValueError("Identifiant : minuscules, chiffres, - ou _")
+        return x
+
+
+class AnalysisCfg(BaseModel):
+    mode: Literal["always", "absence_or_night", "off"] = "absence_or_night"
+    engines: list[str] = Field(default_factory=list, max_length=5)
+    images: int = Field(default=3, ge=1, le=5)
+
+    @field_validator("engines")
+    @classmethod
+    def v(cls, xs):
+        return [_entity_or_empty(x, {"ai_task"}) for x in xs if x]
+
+
+class PresenceCfg(BaseModel):
+    people: list[str] = Field(default_factory=list, max_length=10)
+    guest_entity: str = ""
+    alarm_entity: str = ""
+
+    @field_validator("people")
+    @classmethod
+    def vp(cls, xs):
+        return [_entity_or_empty(x, {"person", "device_tracker", "binary_sensor", "input_boolean"}) for x in xs if x]
+
+    @field_validator("guest_entity", "alarm_entity")
+    @classmethod
+    def v(cls, x):
+        return _entity_or_empty(x)
+
+
+class NotifyCfg(BaseModel):
+    services: list[str] = Field(default_factory=list, max_length=10)
+    mode: Literal["always", "absence_night_alert", "off"] = "absence_night_alert"
+
+    @field_validator("services")
+    @classmethod
+    def v(cls, xs):
+        return [_entity_or_empty(x if x.startswith("notify.") else "notify." + x, {"notify"}) for x in xs if x]
+
+
+class TVCfg(BaseModel):
+    media_player: str = ""
+    remote: str = ""
+    command: str = Field(default="TV_INPUT_HDMI_3", max_length=80)
+    source_match: str = Field(default="HDMI 3", max_length=40)
+
+    @field_validator("media_player", "remote")
+    @classmethod
+    def v(cls, x):
+        return _entity_or_empty(x)
+
+
+class PrivacyCfg(BaseModel):
+    auto: bool = False
+    cameras: list[str] = Field(default_factory=list)
+    night_watch: bool = True
+    phones: list[str] = Field(default_factory=list, max_length=10)
+    tv_off_minutes: int = Field(default=15, ge=0, le=240)
+
+    @field_validator("phones")
+    @classmethod
+    def v(cls, xs):
+        return [_entity_or_empty(x) for x in xs if x]
+
+
+class SettingsModel(BaseModel):
+    retention_days: int = Field(default=7, ge=1, le=90)
+    incident_retention_days: int = Field(default=30, ge=1, le=365)
+    incident_gap_seconds: int = Field(default=90, ge=10, le=900)
+    clip_seconds: int = Field(default=20, ge=5, le=120)
+    sd_alert_percent: int = Field(default=85, ge=50, le=100)
+    analysis: AnalysisCfg = AnalysisCfg()
+    presence: PresenceCfg = PresenceCfg()
+    notify: NotifyCfg = NotifyCfg()
+    tv: TVCfg = TVCfg()
+    shortcuts: list[str] = Field(default_factory=list, max_length=24)
+    privacy: PrivacyCfg = PrivacyCfg()
+
+    @field_validator("shortcuts")
+    @classmethod
+    def v(cls, xs):
+        return [_entity_or_empty(x) for x in xs if x]
+
+
+class PTZCommand(BaseModel):
+    direction: Literal["up", "down", "left", "right"]
+    steps: int = Field(default=1, ge=1, le=6)
+
+
+class Option(BaseModel):
+    option: str = Field(min_length=1, max_length=120)
+
+
+class EntityCommand(BaseModel):
+    entity_id: str
+    option: str | None = Field(default=None, max_length=120)
+
+
+class PrivacyCommand(BaseModel):
+    masked: bool
+
+
+class ClipCommand(BaseModel):
+    seconds: int = Field(default=30, ge=5, le=120)
+
+
+# ---------------------------------------------------------------- aides
+def cam_or_404(camera_id):
+    c = store.camera(camera_id)
+    if not c:
+        raise HTTPException(404, "Caméra inconnue")
+    return c
+
+
+def require_ready(c):
+    if not c["enabled"] or not store.configured(c):
+        raise HTTPException(400, "Activez et configurez la caméra (IP, identifiant et mot de passe).")
+    if engine.is_masked(c):
+        raise HTTPException(423, "Caméra en mode vie privée.")
+    if not engine.ffmpeg_ok():
+        raise HTTPException(503, "FFmpeg n'est pas installé.")
+
+
+def ha_error(exc):
+    raise HTTPException(502, str(exc))
+
+
+def motion_info(c):
+    s = ha.state(c["ha_map"].get("motion"))
+    if not s:
+        return None
+    return {"on": s["state"] == "on", "last_changed": s.get("last_changed")}
+
+
+def public_camera(c):
+    out = {k: c.get(k) for k in ("id", "name", "location", "ip", "port", "username", "rtsp_path", "sub_path",
+                                 "color", "decor", "codec", "sub_codec")}
+    out.update({
+        "enabled": bool(c.get("enabled")), "auto_record": bool(c.get("auto_record")),
+        "preload_sd": bool(c.get("preload_sd")),
+        "password_configured": bool(c.get("password")), "configured": store.configured(c),
+        "ha": c["ha_map"], "masked": engine.is_masked(c), "motion": motion_info(c),
+        "live": {q: engine.running(f"live:{c['id']}:{q}") for q in ("hd", "sd")},
+        "recording": engine.running("record:" + c["id"]),
+        "ptz": all(c["ha_map"]["ptz"].values()),
+    })
+    return out
+
+
+def media_url(m):
+    return f"media/events/{m['file']}"
+
+
+def public_incident(i):
+    i = dict(i)
+    i["media"] = [{**m, "url": media_url(m)} for m in i["media"]]
+    return i
+
+
+def day_bounds(day):
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=engine.local_tz())
+    except ValueError:
+        raise HTTPException(400, "Jour invalide (AAAA-MM-JJ)")
+    start = d.astimezone(timezone.utc)
+    return start.isoformat(timespec="seconds"), (start + timedelta(days=1)).isoformat(timespec="seconds"), d
+
+
+def shortcut_info(e):
+    s = ha.state(e)
+    return {"entity_id": e, "name": ha.friendly(e), "state": s["state"] if s else "unavailable",
+            "domain": e.split(".", 1)[0], "icon": (s or {}).get("attributes", {}).get("icon")}
+
+
+# ---------------------------------------------------------------- pages
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return (BASE/"index.html").read_text()
+    return (BASE / "index.html").read_text()
 
-@app.get("/api/status")
-def status():
-    cams = camera_rows()
-    live = sum(1 for c in cams if (p:=PROCESSES.get("live:"+c["id"])) and p.returncode is None)
-    rec = sum(1 for c in cams if (p:=PROCESSES.get("record:"+c["id"])) and p.returncode is None)
-    count = sum(1 for _ in RECORDINGS.rglob("*.mp4"))
-    return {"application":"SENTINEL VMS","version":"0.3.2","state":"running","camera_count":len(cams),
-            "configured_count":sum(1 for c in cams if c["ip"] and c["username"] and c["password"]),
-            "live_count":live,"recording_count":rec,"archive_count":count,"ffmpeg":ffmpeg_ok()}
-
-@app.get("/api/cameras")
-def cameras():
-    return [public_camera(c) for c in camera_rows()]
-
-@app.put("/api/cameras/{camera_id}")
-async def update_camera(camera_id: str, update: CameraUpdate):
-    cams = camera_rows()
-    old = next((c for c in cams if c["id"] == camera_id), None)
-    if not old:
-        raise HTTPException(404, "Caméra inconnue")
-    item = update.model_dump()
-    if not item["password"]:
-        item["password"] = old["password"]
-    with db() as con:
-        con.execute("""UPDATE cameras SET name=?,location=?,ip=?,port=?,username=?,password=?,rtsp_path=?,
-            enabled=?,auto_record=?,updated_at=? WHERE id=?""",
-            (item["name"],item["location"],item["ip"],item["port"],item["username"],item["password"],
-             item["rtsp_path"],int(item["enabled"]),int(item["auto_record"]),now(),camera_id))
-    os.chmod(DB, 0o600)
-    await stop_process("live:"+camera_id)
-    await stop_process("record:"+camera_id)
-    event("camera_updated", f"Configuration mise à jour : {item['name']}", camera_id)
-    return {"ok":True,"camera":public_camera(next(c for c in camera_rows() if c["id"]==camera_id))}
-
-
-@app.post("/api/cameras/{camera_id}/test")
-async def test_camera(camera_id: str):
-    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
-    if not c:
-        raise HTTPException(404, "Caméra inconnue")
-    if not c["ip"] or not c["username"] or not c["password"]:
-        raise HTTPException(400, "Renseignez l'adresse, l'identifiant et le mot de passe avant le test.")
-    if not ffmpeg_ok():
-        raise HTTPException(503, "FFmpeg / ffprobe n'est pas installé.")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffprobe","-v","error","-rtsp_transport","tcp","-select_streams","v:0",
-            "-show_entries","stream=codec_name,width,height","-of","json","-read_intervals","%+3",
-            "-i",rtsp_url(c),stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-        if proc.returncode != 0:
-            event("camera_test_failed", f"Échec du test de connexion : {c['name']}", camera_id)
-            raise HTTPException(502, "Connexion RTSP impossible. Vérifiez l'adresse, les identifiants, le chemin RTSP et le réseau.")
-        info = json.loads(stdout.decode("utf-8", errors="replace"))
-        stream = (info.get("streams") or [{}])[0]
-        event("camera_test_ok", f"Connexion RTSP validée : {c['name']}", camera_id)
-        return {"ok":True,"codec":stream.get("codec_name","inconnu"),"width":stream.get("width"),"height":stream.get("height")}
-    except asyncio.TimeoutError:
-        event("camera_test_timeout", f"Délai dépassé lors du test : {c['name']}", camera_id)
-        raise HTTPException(504, "La caméra ne répond pas dans le délai imparti.")
-
-@app.post("/api/cameras/{camera_id}/live/start")
-async def live_start(camera_id: str):
-    await start_live(camera_id)
-    return {"ok":True,"message":"Démarrage du flux demandé"}
-
-@app.post("/api/cameras/{camera_id}/live/stop")
-async def live_stop(camera_id: str):
-    await stop_process("live:"+camera_id)
-    return {"ok":True}
-
-@app.get("/api/recordings")
-def recordings(camera_id: str = ""):
-    result=[]
-    for f in RECORDINGS.rglob("*.mp4"):
-        if camera_id and f.parent.name != camera_id:
-            continue
-        result.append({"name":f.name,"camera_id":f.parent.name,"size":f.stat().st_size,
-                       "created":datetime.fromtimestamp(f.stat().st_mtime,timezone.utc).isoformat(),
-                       "url":f"/media/recordings/{f.parent.name}/{f.name}"})
-    return sorted(result,key=lambda x:x["created"],reverse=True)
-
-@app.get("/api/events")
-def events(limit: int = 100):
-    with db() as con:
-        return [dict(r) for r in con.execute("""SELECT e.*,m.snapshot,m.clip,m.category,m.analysis FROM events e LEFT JOIN event_media m ON m.event_id=e.id ORDER BY e.id DESC LIMIT ?""",(min(max(limit,1),500),))]
-
-@app.delete("/api/events/{event_id}")
-def delete_event(event_id: int, confirm: bool = False):
-    if not confirm:
-        raise HTTPException(400, "Confirmation requise")
-    with db() as con:
-        row=con.execute("SELECT snapshot,clip FROM event_media WHERE event_id=?",(event_id,)).fetchone()
-        if not con.execute("SELECT 1 FROM events WHERE id=?",(event_id,)).fetchone():
-            raise HTTPException(404, "Evenement introuvable")
-        if row:
-            for field in ("snapshot","clip"):
-                if row[field]:
-                    target=(EVENT_MEDIA/Path(row[field]).name).resolve()
-                    if target.parent == EVENT_MEDIA.resolve(): target.unlink(missing_ok=True)
-        con.execute("DELETE FROM event_media WHERE event_id=?",(event_id,))
-        con.execute("DELETE FROM events WHERE id=?",(event_id,))
-    return {"ok":True,"deleted":event_id}
-@app.get("/api/settings")
-def settings():
-    with db() as con:
-        return {"retention_days":int(con.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()[0])}
-
-@app.put("/api/settings")
-def update_settings(data: SettingsUpdate):
-    with db() as con:
-        con.execute("UPDATE settings SET value=? WHERE key='retention_days'",(str(data.retention_days),))
-    event("settings_updated",f"Rétention des archives : {data.retention_days} jours")
-    return {"ok":True}
-
-@app.get("/api/health")
-def health():
-    return {"ok":True,"ffmpeg":ffmpeg_ok(),"database":DB.exists()}
-
-@app.get("/api/cameras/{camera_id}/health")
-async def camera_health(camera_id: str):
-    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
-    if not c:
-        raise HTTPException(404, "Caméra inconnue")
-    if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
-        return {"online": False, "configured": False}
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
-            "-show_entries", "stream=codec_name,width,height", "-of", "json", "-read_intervals", "%+2",
-            "-i", rtsp_url(c), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=7)
-        if proc.returncode:
-            return {"online": False, "configured": True}
-        stream = (json.loads(out.decode("utf-8", errors="replace")).get("streams") or [{}])[0]
-        return {"online": True, "configured": True, "codec": stream.get("codec_name"),
-                "width": stream.get("width"), "height": stream.get("height")}
-    except asyncio.TimeoutError:
-        return {"online": False, "configured": True, "timeout": True}
-
-@app.post("/api/cameras/{camera_id}/snapshot")
-async def camera_snapshot(camera_id: str):
-    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
-    if not c:
-        raise HTTPException(404, "Caméra inconnue")
-    if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
-        raise HTTPException(400, "Caméra non configurée ou désactivée.")
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    filename = f"{camera_id}_{stamp}.jpg"
-    target = EVENT_MEDIA / filename
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-            "-i", rtsp_url(c), "-frames:v", "1", "-q:v", "2", "-y", str(target),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        await asyncio.wait_for(proc.wait(), timeout=12)
-        if proc.returncode or not target.exists() or target.stat().st_size < 1000:
-            target.unlink(missing_ok=True)
-            raise HTTPException(502, "Capture impossible : vérifiez le flux RTSP.")
-    except asyncio.TimeoutError:
-        target.unlink(missing_ok=True)
-        raise HTTPException(504, "Délai dépassé pendant la capture.")
-    with db() as con:
-        cur = con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
-                          (camera_id, "snapshot", f"Capture : {c['name']}", now()))
-        event_id = cur.lastrowid
-        con.execute("INSERT INTO event_media(event_id,snapshot,category,analysis) VALUES(?,?,?,?)",(event_id,filename,"manual",""))
-    return {"ok": True, "event_id": event_id, "image": f"media/events/{filename}"}
-
-@app.delete("/api/recordings/{camera_id}/{filename}")
-def delete_recording(camera_id: str, filename: str):
-    if camera_id not in {c["id"] for c in camera_rows()} or Path(filename).name != filename or not filename.endswith(".mp4"):
-        raise HTTPException(400, "Archive invalide")
-    folder = (RECORDINGS / camera_id).resolve()
-    target = (folder / filename).resolve()
-    if target.parent != folder or not target.is_file():
-        raise HTTPException(404, "Archive introuvable")
-    target.unlink()
-    event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
-    return {"ok": True}
 
 @app.get("/manifest.webmanifest")
 def pwa_manifest():
     return FileResponse(BASE / "manifest.webmanifest", media_type="application/manifest+json")
 
+
+@app.get("/lovelace/sentinel-vms-card.js")
+def lovelace_card():
+    return FileResponse(BASE / "lovelace" / "sentinel-vms-card.js", media_type="application/javascript")
+
+
 @app.get("/sw.js")
 def pwa_service_worker():
     return FileResponse(BASE / "sw.js", media_type="application/javascript",
-                        headers={"Cache-Control":"no-cache","Service-Worker-Allowed":"./"})
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "./"})
+
+
+# ---------------------------------------------------------------- état général
+@app.get("/api/health")
+def health():
+    return {"ok": True, "ffmpeg": engine.ffmpeg_ok(), "database": store.DB.exists(), "home_assistant": ha.available()}
+
+
+@app.get("/api/status")
+def status():
+    cams = store.cameras()
+    return {"application": "SENTINEL VMS", "version": VERSION, "state": "running", "camera_count": len(cams),
+            "configured_count": sum(1 for c in cams if store.configured(c)),
+            "live_count": sum(1 for k in engine.PROCESSES if k.startswith("live:") and engine.running(k)),
+            "recording_count": sum(1 for c in cams if engine.running("record:" + c["id"])),
+            "archive_count": sum(1 for _ in store.RECORDINGS.rglob("*.mp4")),
+            "ffmpeg": engine.ffmpeg_ok(), "home_assistant": ha.available(), "guest": guest_mode(),
+            "disk": engine.disk()}
+
+
+@app.get("/api/dashboard")
+async def dashboard():
+    await ha.refresh_states()
+    cfg = store.settings()
+    guest = guest_mode()
+    recent = [public_incident(i) for i in store.incidents(limit=12)]
+    return {"version": VERSION, "guest": guest, "home_assistant": ha.available(),
+            "cameras": [public_camera(c) for c in store.cameras()],
+            "incidents": [] if guest else recent,
+            "shortcuts": [] if guest else [shortcut_info(e) for e in cfg["shortcuts"]],
+            "tv": bool(cfg["tv"]["remote"]), "server_time": store.now()}
+
+
+# ---------------------------------------------------------------- caméras
+@app.get("/api/cameras")
+async def cameras():
+    await ha.refresh_states()
+    return [public_camera(c) for c in store.cameras()]
+
+
+@app.post("/api/cameras")
+def add_camera(data: NewCamera):
+    owner_only()
+    if store.camera(data.id):
+        raise HTTPException(409, "Cet identifiant existe déjà")
+    store.add_camera(data.id, data.name)
+    store.event("camera_added", f"Caméra ajoutée : {data.name}", data.id)
+    return {"ok": True}
+
+
+@app.delete("/api/cameras/{camera_id}")
+async def delete_camera(camera_id: str, confirm: bool = False):
+    owner_only()
+    c = cam_or_404(camera_id)
+    if not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    await engine.stop_live(camera_id)
+    await engine.stop_process("record:" + camera_id)
+    store.delete_camera(camera_id)
+    store.event("camera_deleted", f"Caméra supprimée : {c['name']}")
+    return {"ok": True}
+
+
+@app.put("/api/cameras/{camera_id}")
+async def update_camera(camera_id: str, update: CameraUpdate):
+    owner_only()
+    old = cam_or_404(camera_id)
+    item = update.model_dump()
+    if not item["password"]:
+        item["password"] = old["password"]
+    item["ha"] = json.dumps(item["ha"])
+    for k in ("enabled", "auto_record", "preload_sd"):
+        item[k] = int(item[k])
+    stream_changed = any(str(old.get(k)) != str(item[k]) for k in ("ip", "port", "username", "password", "rtsp_path", "sub_path"))
+    if stream_changed:
+        item["codec"] = ""
+        item["sub_codec"] = ""
+    store.update_camera(camera_id, item)
+    if stream_changed or not item["enabled"]:
+        await engine.stop_live(camera_id)
+        await engine.stop_process("record:" + camera_id)
+    store.event("camera_updated", f"Configuration mise à jour : {item['name']}", camera_id)
+    return {"ok": True, "camera": public_camera(store.camera(camera_id))}
+
+
+@app.post("/api/cameras/{camera_id}/test")
+async def test_camera(camera_id: str):
+    owner_only()
+    c = cam_or_404(camera_id)
+    if not store.configured(c):
+        raise HTTPException(400, "Renseignez l'adresse, l'identifiant et le mot de passe avant le test.")
+    if not engine.ffmpeg_ok():
+        raise HTTPException(503, "FFmpeg / ffprobe n'est pas installé.")
+    try:
+        main = await engine.probe(c, timeout=10)
+        sub = await engine.probe(c, sub=True, timeout=10) if c.get("sub_path") else None
+    except asyncio.TimeoutError:
+        store.event("camera_test_timeout", f"Délai dépassé lors du test : {c['name']}", camera_id)
+        raise HTTPException(504, "La caméra ne répond pas dans le délai imparti.")
+    if not main:
+        store.event("camera_test_failed", f"Échec du test de connexion : {c['name']}", camera_id)
+        raise HTTPException(502, "Connexion RTSP impossible. Vérifiez l'adresse, les identifiants, le chemin RTSP et le réseau.")
+    store.event("camera_test_ok", f"Connexion RTSP validée : {c['name']}", camera_id)
+    return {"ok": True, **main, "sub": sub}
+
+
+# ---------------------------------------------------------------- direct
+@app.post("/api/cameras/{camera_id}/live")
+async def live_start(camera_id: str, quality: Literal["hd", "sd"] = "sd"):
+    c = cam_or_404(camera_id)
+    require_ready(c)
+    try:
+        url = await engine.start_live(c, quality)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc))
+    c = store.camera(camera_id)
+    return {"ok": True, "url": url, "quality": quality,
+            "codec": c.get("sub_codec" if quality == "sd" and c.get("sub_path") else "codec") or ""}
+
+
+@app.post("/api/cameras/{camera_id}/live/start")  # compatibilité 0.3.x
+async def live_start_legacy(camera_id: str):
+    return await live_start(camera_id, "hd")
+
+
+@app.post("/api/cameras/{camera_id}/live/keepalive")
+def live_keepalive(camera_id: str, quality: Literal["hd", "sd"] = "sd"):
+    engine.touch_live(camera_id, quality)
+    return {"ok": True, "running": engine.running(f"live:{camera_id}:{quality}")}
+
+
+@app.post("/api/cameras/{camera_id}/live/stop")
+async def live_stop(camera_id: str, quality: Literal["hd", "sd"] | None = None):
+    await engine.stop_live(camera_id, quality)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- pilotage
+@app.get("/api/cameras/{camera_id}/controls")
+async def controls(camera_id: str):
+    c = cam_or_404(camera_id)
+    await ha.refresh_states()
+    m = c["ha_map"]
+
+    def sel(e):
+        s = ha.state(e)
+        return {"entity_id": e, "name": ha.friendly(e), "state": s["state"],
+                "options": s.get("attributes", {}).get("options", [])} if s else None
+
+    guest = guest_mode()
+    return {
+        "ptz": all(m["ptz"].values()) and all(ha.state(e) for e in m["ptz"].values()),
+        "presets": sel(m["presets"]) if m["presets"] else None,
+        "night_vision": None if guest else (sel(m["night_vision"]) if m["night_vision"] else None),
+        "switches": [] if guest else [
+            {"entity_id": e, "name": ha.friendly(e), "state": ha.value(e, "unavailable")} for e in m["switches"]],
+        "privacy": {"entity_id": m["privacy"], "masked": engine.is_masked(c)},
+        "motion": motion_info(c),
+        "guest": guest,
+    }
+
+
+def _camera_entities(c):
+    m = c["ha_map"]
+    return {m["presets"], m["night_vision"], m["privacy"], *m["switches"], *m["ptz"].values()} - {""}
+
+
+@app.post("/api/cameras/{camera_id}/ptz")
+async def ptz(camera_id: str, cmd: PTZCommand):
+    c = cam_or_404(camera_id)
+    ent = c["ha_map"]["ptz"].get(cmd.direction)
+    if not ent:
+        raise HTTPException(400, "Orientation non configurée pour cette caméra.")
+    try:
+        for i in range(cmd.steps):
+            await ha.call(ent.split(".", 1)[0], "press" if ent.startswith("button.") else "turn_on", {"entity_id": ent})
+            if i < cmd.steps - 1:
+                await asyncio.sleep(0.45)
+    except ha.HAError as exc:
+        ha_error(exc)
+    return {"ok": True}
+
+
+@app.post("/api/cameras/{camera_id}/preset")
+async def preset(camera_id: str, opt: Option):
+    c = cam_or_404(camera_id)
+    ent = c["ha_map"]["presets"]
+    if not ent:
+        raise HTTPException(400, "Positions non configurées.")
+    try:
+        await ha.call("select", "select_option", {"entity_id": ent, "option": opt.option})
+    except ha.HAError as exc:
+        ha_error(exc)
+    return {"ok": True}
+
+
+@app.post("/api/cameras/{camera_id}/entity")
+async def camera_entity(camera_id: str, cmd: EntityCommand):
+    owner_only()
+    c = cam_or_404(camera_id)
+    if cmd.entity_id not in _camera_entities(c):
+        raise HTTPException(403, "Entité non associée à cette caméra.")
+    try:
+        if cmd.option is not None:
+            await ha.call("select", "select_option", {"entity_id": cmd.entity_id, "option": cmd.option})
+        else:
+            await ha.toggle(cmd.entity_id)
+    except ha.HAError as exc:
+        ha_error(exc)
+    await ha.refresh_states(0)
+    return {"ok": True, "state": ha.value(cmd.entity_id)}
+
+
+@app.post("/api/cameras/{camera_id}/privacy")
+async def privacy(camera_id: str, cmd: PrivacyCommand):
+    owner_only()
+    c = cam_or_404(camera_id)
+    try:
+        if cmd.masked:
+            await engine.set_privacy(c, True)
+        else:
+            await engine.reveal(c)
+    except ha.HAError as exc:
+        ha_error(exc)
+    await ha.refresh_states(0)
+    return {"ok": True, "masked": engine.is_masked(store.camera(camera_id))}
+
+
+@app.post("/api/cameras/{camera_id}/snapshot")
+async def snapshot(camera_id: str):
+    c = cam_or_404(camera_id)
+    require_ready(c)
+    files = await engine.capture_frames(c, count=1, hd=True)
+    if not files:
+        raise HTTPException(502, "Capture impossible : vérifiez le flux RTSP.")
+    iid = store.create_incident(camera_id, category="capture", summary="Capture manuelle", source="manual")
+    store.add_media(iid, "snapshot", files[0])
+    return {"ok": True, "incident_id": iid, "event_id": iid, "image": f"media/events/{files[0]}"}
+
+
+@app.post("/api/cameras/{camera_id}/record")
+async def record(camera_id: str, cmd: ClipCommand):
+    c = cam_or_404(camera_id)
+    require_ready(c)
+    asyncio.create_task(engine.manual_clip(c, cmd.seconds))
+    return {"ok": True, "seconds": cmd.seconds}
+
+
+# ---------------------------------------------------------------- maintenance
+@app.get("/api/cameras/{camera_id}/maintenance")
+async def maintenance(camera_id: str):
+    owner_only()
+    c = cam_or_404(camera_id)
+    await ha.refresh_states()
+    m = c["ha_map"]
+    cfg = store.settings()
+    storage = ha.value(m["storage"]) if m["storage"] else None
+    try:
+        storage = float(storage) if storage not in (None, "unknown", "unavailable") else None
+    except ValueError:
+        storage = None
+    status_val = ha.value(m["status"]) if m["status"] else None
+    online = status_val not in (None, "unavailable", "unknown", "offline", "hors ligne") if m["status"] else None
+    return {
+        "camera": c["id"], "name": c["name"], "online": online, "status": status_val,
+        "storage_percent": storage, "storage_alert": storage is not None and storage >= cfg["sd_alert_percent"],
+        "codec": c.get("codec") or "", "sub_codec": c.get("sub_codec") or "",
+        "time_sync": bool(m["time_sync"] and ha.state(m["time_sync"])),
+        "reboot": bool(m["reboot"] and ha.state(m["reboot"])),
+        "recording": engine.running("record:" + c["id"]), "masked": engine.is_masked(c),
+    }
+
+
+@app.post("/api/cameras/{camera_id}/maintenance/{action}")
+async def maintenance_action(camera_id: str, action: Literal["probe", "time_sync", "reboot"], confirm: bool = False):
+    owner_only()
+    c = cam_or_404(camera_id)
+    if action == "probe":
+        if engine.is_masked(c):
+            raise HTTPException(423, "Caméra en vie privée : pas de flux à analyser.")
+        try:
+            main = await engine.probe(c)
+            sub = await engine.probe(c, sub=True) if c.get("sub_path") else None
+        except asyncio.TimeoutError:
+            raise HTTPException(504, "Flux HD injoignable")
+        if not main:
+            raise HTTPException(502, "Flux HD injoignable")
+        return {"ok": True, "codec": main["codec"], "width": main["width"], "height": main["height"], "sub": sub}
+    ent = c["ha_map"][action]
+    if not ent:
+        raise HTTPException(400, "Action non configurée pour cette caméra.")
+    if action == "reboot" and not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    try:
+        await ha.call("button", "press", {"entity_id": ent})
+    except ha.HAError as exc:
+        ha_error(exc)
+    store.event(action, ("Redémarrage demandé" if action == "reboot" else "Heure synchronisée") + f" : {c['name']}", camera_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- incidents
+@app.get("/api/incidents")
+def list_incidents(camera_id: str = "", category: str = "", level: str = "", day: str = "", limit: int = 200):
+    if guest_mode():
+        return []
+    start = end = None
+    if day:
+        start, end, _ = day_bounds(day)
+    return [public_incident(i) for i in store.incidents(camera_id, category, level, start, end, limit)]
+
+
+@app.get("/api/incidents/{incident_id}")
+def get_incident(incident_id: int):
+    owner_only()
+    i = store.incident(incident_id)
+    if not i:
+        raise HTTPException(404, "Événement introuvable")
+    return public_incident(i)
+
+
+@app.post("/api/incidents/{incident_id}/analyze")
+async def reanalyse(incident_id: int):
+    owner_only()
+    if not store.incident(incident_id):
+        raise HTTPException(404, "Événement introuvable")
+    if not ha.available():
+        raise HTTPException(503, "Home Assistant indisponible pour l'analyse IA.")
+    result = await engine.analyse(incident_id)
+    if not result:
+        raise HTTPException(502, "Analyse impossible (moteurs IA indisponibles ou caméra en vie privée).")
+    return public_incident(store.incident(incident_id))
+
+
+@app.delete("/api/incidents/{incident_id}")
+def delete_incident(incident_id: int, confirm: bool = False):
+    owner_only()
+    if not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    if not store.incident(incident_id):
+        raise HTTPException(404, "Événement introuvable")
+    files = store.delete_incidents([incident_id])
+    return {"ok": True, "deleted": 1, "files": files}
+
+
+@app.delete("/api/incidents")
+def delete_incidents(day: str, camera_id: str = "", confirm: bool = False):
+    owner_only()
+    if not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    start, end, _ = day_bounds(day)
+    ids = [i["id"] for i in store.incidents(camera_id=camera_id, day_start=start, day_end=end, limit=2000)]
+    files = store.delete_incidents(ids)
+    store.event("incidents_deleted", f"{len(ids)} événement(s) supprimé(s) le {day}", camera_id or None)
+    return {"ok": True, "deleted": len(ids), "files": files}
+
+
+# ---------------------------------------------------------------- relecture
+def _segments(camera_id):
+    folder = store.RECORDINGS / camera_id
+    out = []
+    for f in sorted(folder.glob("*.mp4")) if folder.exists() else []:
+        start = engine.recording_start(f)
+        if not start:
+            continue
+        st = f.stat()
+        end = max(start.timestamp() + 1, min(st.st_mtime, start.timestamp() + 300))
+        out.append({"name": f.name, "start": start.isoformat(), "end": datetime.fromtimestamp(end, start.tzinfo).isoformat(),
+                    "size": st.st_size, "url": f"media/recordings/{camera_id}/{f.name}"})
+    return out
+
+
+@app.get("/api/replay")
+def replay(camera_id: str, day: str):
+    owner_only()
+    cam_or_404(camera_id)
+    start, end, d = day_bounds(day)
+    lo, hi = d, d + timedelta(days=1)
+    segs = [s for s in _segments(camera_id)
+            if datetime.fromisoformat(s["end"]) > lo and datetime.fromisoformat(s["start"]) < hi]
+    incs = [{"id": i["id"], "start": i["started_at"], "end": i["ended_at"], "category": i["category"],
+             "level": i["level"], "summary": i["summary"]}
+            for i in store.incidents(camera_id=camera_id, day_start=start, day_end=end, limit=2000)]
+    return {"day": day, "camera_id": camera_id, "segments": segs, "incidents": incs}
+
+
+@app.get("/api/replay/locate")
+def replay_locate(camera_id: str, at: str):
+    owner_only()
+    cam_or_404(camera_id)
+    try:
+        t = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "Horodatage invalide")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=engine.local_tz())
+    for s in _segments(camera_id):
+        a, b = datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"])
+        if a <= t <= b:
+            return {**s, "offset": max(0.0, (t - a).total_seconds())}
+    raise HTTPException(404, "Aucun enregistrement continu à cet instant.")
+
+
+@app.get("/api/recordings")
+def recordings(camera_id: str = ""):
+    owner_only()
+    result = []
+    for c in store.cameras():
+        if camera_id and c["id"] != camera_id:
+            continue
+        for s in _segments(c["id"]):
+            result.append({"name": s["name"], "camera_id": c["id"], "size": s["size"], "created": s["start"], "url": s["url"]})
+    return sorted(result, key=lambda x: x["created"], reverse=True)
+
+
+@app.delete("/api/recordings/{camera_id}/{filename}")
+def delete_recording(camera_id: str, filename: str):
+    owner_only()
+    if camera_id not in {c["id"] for c in store.cameras()} or Path(filename).name != filename or not filename.endswith(".mp4"):
+        raise HTTPException(400, "Archive invalide")
+    folder = (store.RECORDINGS / camera_id).resolve()
+    target = (folder / filename).resolve()
+    if target.parent != folder or not target.is_file():
+        raise HTTPException(404, "Archive introuvable")
+    target.unlink()
+    store.event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- réglages et Home Assistant
+@app.get("/api/settings")
+def get_settings():
+    return store.settings()
+
+
+@app.put("/api/settings")
+def put_settings(data: dict):
+    owner_only()
+    cfg = store.settings()
+    merged = store._merge(cfg, data)
+    try:
+        valid = SettingsModel(**merged).model_dump()
+    except Exception as exc:
+        raise HTTPException(422, str(exc)[:400])
+    saved = store.save_settings(valid)
+    store.event("settings_updated", "Réglages mis à jour")
+    return {"ok": True, "settings": saved}
+
+
+@app.get("/api/ha/discover")
+async def ha_discover(prefix: str):
+    owner_only()
+    await ha.refresh_states(0)
+    return ha.discover(prefix)
+
+
+@app.get("/api/ha/entities")
+async def ha_entities(domain: str = ""):
+    owner_only()
+    await ha.refresh_states()
+    domains = {d for d in domain.split(",") if d}
+    return [{"entity_id": e, "name": ha.friendly(e), "state": s["state"]}
+            for e, s in sorted(ha._states.items()) if not domains or e.split(".", 1)[0] in domains][:3000]
+
+
+@app.get("/api/ha/services")
+async def ha_services(domain: str = "notify"):
+    owner_only()
+    try:
+        data = await ha.request("GET", "/services")
+    except ha.HAError as exc:
+        ha_error(exc)
+    for d in data or []:
+        if d.get("domain") == domain:
+            return sorted(f"{domain}.{s}" for s in d.get("services", {}))
+    return []
+
+
+@app.post("/api/tv/show")
+async def tv_show():
+    try:
+        return await engine.show_on_tv()
+    except ha.HAError as exc:
+        ha_error(exc)
+
+
+@app.get("/api/shortcuts")
+async def shortcuts():
+    if guest_mode():
+        return []
+    await ha.refresh_states()
+    return [shortcut_info(e) for e in store.settings()["shortcuts"]]
+
+
+@app.post("/api/shortcuts/toggle")
+async def shortcut_toggle(cmd: EntityCommand):
+    owner_only()
+    if cmd.entity_id not in store.settings()["shortcuts"]:
+        raise HTTPException(403, "Raccourci inconnu")
+    try:
+        await ha.toggle(cmd.entity_id)
+    except ha.HAError as exc:
+        ha_error(exc)
+    await ha.refresh_states(0)
+    return shortcut_info(cmd.entity_id)
+
+
+# ---------------------------------------------------------------- journal technique
+@app.get("/api/journal")
+def journal(limit: int = 200):
+    owner_only()
+    with store.db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 1000),))]
+
+
+@app.get("/api/events")  # compatibilité 0.3.x
+def events(limit: int = 100):
+    return journal(limit)

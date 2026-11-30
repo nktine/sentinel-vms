@@ -1,15 +1,96 @@
 <!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#09111e"><title>SENTINEL VMS</title><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="assets/style.css"></head>
-<body><div class="app">
-<aside class="sidebar"><a class="brand" href="#"><span class="brand-icon">S</span><span><b>SENTINEL</b><small>VIDEO MANAGEMENT</small></span></a><div class="nav-caption">CONSOLE</div>
-<button class="nav active" data-view="overview"><span>⌂</span>Vue générale</button><button class="nav" data-view="live"><span>▣</span>Mur vidéo</button><button class="nav" data-view="cameras"><span>◉</span>Caméras</button><button class="nav" data-view="events"><span>⌁</span>Événements</button><button class="nav" data-view="archive"><span>◷</span>Archives</button><div class="sidebar-bottom"><div class="health"><i></i><div><b id="sideState">Système opérationnel</b><small>Service SENTINEL</small></div></div><div class="version">SENTINEL VMS <span id="version">0.2.0</span></div></div></aside>
-<main><header><div><div class="eyebrow">CENTRE DE CONTRÔLE <span>/</span> <b id="crumb">VUE GÉNÉRALE</b></div><h1 id="heading">Vue générale</h1><p class="subtitle">Votre environnement de surveillance, en un seul endroit.</p></div><div class="header-right"><div class="system-pill"><i></i><span id="systemText">SYSTÈME ACTIF</span></div><button class="icon-button" id="refresh" title="Actualiser">↻</button></div></header>
-<section id="overview" class="view"><div class="metrics"><article class="metric"><label>CAMÉRAS</label><strong id="camCount">02</strong><small>Équipements déclarés</small></article><article class="metric"><label>CONFIGURÉES</label><strong id="configured">00 <em>/ 02</em></strong><small>Prêtes à être utilisées</small></article><article class="metric"><label>FLUX EN DIRECT</label><strong id="liveCount">00</strong><small>Sessions vidéo actives</small></article><article class="metric"><label>ENREGISTREMENTS</label><strong id="recordCount">00</strong><small>Caméras en enregistrement</small></article></div>
-<div class="section-title"><div><h2>Surveillance en direct</h2><p>Accès rapide aux caméras configurées</p></div><button class="button secondary" data-go="live">Ouvrir le mur vidéo <span>↗</span></button></div><div class="camera-grid" id="overviewGrid"></div>
-<div class="lower-grid"><article class="panel"><div class="panel-head"><div><h3>Activité récente</h3><p>Derniers événements du système</p></div><button class="text-button" data-go="events">Tout voir</button></div><div id="recentEvents" class="event-list"><div class="empty-inline">Chargement du journal…</div></div></article><article class="panel"><div class="panel-head"><div><h3>État des services</h3><p>Composants de SENTINEL</p></div><span class="status-dot"></span></div><div class="service-row"><span>Interface web</span><b class="good">Opérationnelle</b></div><div class="service-row"><span>Moteur FFmpeg</span><b id="ffmpegState" class="pending">Vérification…</b></div><div class="service-row"><span>Base de données</span><b class="good">Disponible</b></div><div class="service-row"><span>Stockage archives</span><b class="good">Disponible</b></div></article></div></section>
-<section id="live" class="view hidden"><div class="section-title"><div><h2>Mur vidéo</h2><p>Les flux sont démarrés à la demande et restent dans le réseau local.</p></div><button class="button secondary" id="stopAll">Arrêter tous les flux</button></div><div id="liveGrid" class="live-grid"></div></section>
-<section id="cameras" class="view hidden"><div class="section-title"><div><h2>Configuration des équipements</h2><p>Les identifiants restent stockés dans le backend et ne sont jamais renvoyés au navigateur.</p></div></div><div class="hint">Conseil vidéo : pour une compatibilité maximale dans le navigateur, réglez le flux principal de la caméra en H.264 dans l’application IMOU. Le flux RTSP reste sur le réseau local ; seul le flux relayé par SENTINEL passe par l’interface sécurisée Home Assistant.</div><div id="cameraSettings" class="settings-grid"></div></section>
-<section id="events" class="view hidden"><div class="section-title"><div><h2>Journal d'activité</h2><p>Démarrages de flux, changements de configuration et état des enregistrements.</p></div><button class="button secondary" id="reloadEvents">Actualiser</button></div><article class="panel"><div id="allEvents" class="event-list"></div></article></section>
-<section id="archive" class="view hidden"><div class="section-title"><div><h2>Archives vidéo</h2><p>Enregistrements segmentés stockés sur le volume persistant de SENTINEL.</p></div><button class="button secondary" id="reloadArchive">Actualiser</button></div><article class="panel archive-panel"><div class="archive-toolbar"><label>Conservation automatique <select id="retention"><option value="1">1 jour</option><option value="3">3 jours</option><option value="7">7 jours</option><option value="14">14 jours</option><option value="30">30 jours</option><option value="60">60 jours</option><option value="90">90 jours</option></select></label><button class="button primary" id="saveRetention">Enregistrer</button></div><div id="archiveList" class="archive-list"></div></article></section>
-<footer>SENTINEL <span>•</span> SURVEILLANCE PRIVÉE <span>•</span> <span id="footerVersion">0.2.0</span></footer></main></div><div id="toast" class="toast"></div>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script><script src="assets/app.js"></script><script>if("serviceWorker" in navigator){navigator.serviceWorker.register("sw.js").catch(()=>{});}</script></body></html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#070d18">
+<title>SENTINEL VMS</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css?v=0.4.0">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="rail">
+    <div class="brand" title="SENTINEL VMS"><img src="assets/icon.svg" alt=""><span>SENTINEL</span></div>
+    <nav>
+      <button class="nav active" data-view="live" title="Direct (D)"><svg viewBox="0 0 24 24"><path d="M4 6h11a2 2 0 0 1 2 2v1.5l3.4-2.3a1 1 0 0 1 1.6.8v8a1 1 0 0 1-1.6.8L17 14.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg><span>Direct</span></button>
+      <button class="nav owner" data-view="events" title="Événements (E)"><svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7v4l2 3v1H3v-1l2-3V9a7 7 0 0 1 7-7zm-2 18h4a2 2 0 0 1-4 0z"/></svg><span>Événements</span></button>
+      <button class="nav owner" data-view="replay" title="Relecture (R)"><svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-7.7 10h2.1A6 6 0 1 0 8 7.5L10.5 10H3V2.5l2.6 2.6A8 8 0 0 1 12 4zm-1 4h2v4.6l3.2 1.9-1 1.7L11 13.7z"/></svg><span>Relecture</span></button>
+      <button class="nav owner" data-view="maintenance" title="Maintenance (M)"><svg viewBox="0 0 24 24"><path d="M21.7 18.6l-8.4-8.4a5.5 5.5 0 0 0-7-7l3.5 3.5-2.6 2.6L3.7 5.8a5.5 5.5 0 0 0 7 7l8.4 8.4a1.8 1.8 0 0 0 2.6-2.6z"/></svg><span>Maintenance</span></button>
+      <button class="nav owner" data-view="settings" title="Réglages"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Réglages</span></button>
+    </nav>
+    <div class="rail-foot"><i id="haDot" class="dot"></i><small id="version">0.4.0</small></div>
+  </aside>
+
+  <main>
+    <header class="top">
+      <div class="title"><h1 id="heading">Direct</h1><span class="live-pill" id="livePill"><i></i>LIVE</span><span class="guest-pill hidden" id="guestPill">Mode invités</span></div>
+      <div class="top-tools">
+        <div class="seg" id="qualitySeg" role="group" aria-label="Qualité">
+          <button data-quality="auto" class="on">Auto</button><button data-quality="hd">HD</button><button data-quality="sd">SD</button>
+        </div>
+        <div class="seg" id="camFilter" role="group" aria-label="Caméras"></div>
+        <button class="icon-btn owner" id="tvBtn" title="Afficher l'enregistreur sur la TV"><svg viewBox="0 0 24 24"><path d="M3 5h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v9h16V7z"/></svg></button>
+        <time id="clock">--:--</time>
+      </div>
+    </header>
+
+    <section id="view-live" class="view">
+      <div class="mosaic" id="mosaic"></div>
+      <div class="block owner" id="recentBlock">
+        <div class="block-head"><h2>Dernières détections</h2><button class="ghost" data-view="events">Tout voir <span>›</span></button></div>
+        <div class="strip" id="recentStrip"></div>
+      </div>
+      <div class="block owner" id="shortcutBlock">
+        <div class="block-head"><h2>Raccourcis</h2></div>
+        <div class="shortcuts" id="shortcuts"></div>
+      </div>
+    </section>
+
+    <section id="view-events" class="view hidden">
+      <div class="filters">
+        <select id="fCam"><option value="">Toutes les caméras</option></select>
+        <select id="fCat"><option value="">Toutes catégories</option><option value="personne">Personne</option><option value="animal">Animal</option><option value="vehicule">Véhicule</option><option value="livraison">Livraison</option><option value="mouvement">Mouvement</option><option value="capture">Capture</option><option value="manuel">Manuel</option><option value="autre">Autre</option></select>
+        <select id="fLevel"><option value="">Tous niveaux</option><option value="alerte">Alerte</option><option value="attention">Attention</option><option value="info">Info</option></select>
+        <input type="date" id="fDay">
+        <span class="spacer"></span>
+        <button class="btn danger owner" id="bulkDelete"></button>
+      </div>
+      <div class="cards" id="eventCards"></div>
+    </section>
+
+    <section id="view-replay" class="view hidden">
+      <div class="filters">
+        <select id="rCam"></select>
+        <button class="icon-btn" id="rPrev" title="Jour précédent">‹</button><input type="date" id="rDay"><button class="icon-btn" id="rNext" title="Jour suivant">›</button>
+        <span class="spacer"></span><span class="muted" id="rInfo"></span>
+      </div>
+      <div class="replay-stage"><video id="rVideo" controls playsinline muted></video><div class="replay-empty" id="rEmpty">Choisissez un instant sur la frise.</div><div class="replay-clock" id="rClock"></div></div>
+      <div class="timeline" id="timeline"><div class="tl-track" id="tlTrack"></div><div class="tl-hours" id="tlHours"></div><div class="tl-cursor" id="tlCursor"></div></div>
+      <div class="legend"><span><i class="seg-rec"></i>Enregistrement continu</span><span><i class="lv-info"></i>Info</span><span><i class="lv-attention"></i>Attention</span><span><i class="lv-alerte"></i>Alerte</span><span class="muted">← → : ±10 s · Maj + ← → : événement précédent / suivant</span></div>
+    </section>
+
+    <section id="view-maintenance" class="view hidden">
+      <div class="maint-grid" id="maintGrid"></div>
+      <div class="two">
+        <div class="panel"><h3>Serveur SENTINEL</h3><div id="serverInfo"></div></div>
+        <div class="panel"><h3>Journal technique</h3><div class="journal" id="journal"></div></div>
+      </div>
+    </section>
+
+    <section id="view-settings" class="view hidden">
+      <div class="settings-tabs" id="settingsTabs"><button data-stab="cameras" class="on">Caméras</button><button data-stab="detection">Détection et IA</button><button data-stab="home">Maison, TV et raccourcis</button><button data-stab="privacy">Vie privée</button><button data-stab="storage">Stockage</button></div>
+      <div id="settingsBody"></div>
+    </section>
+  </main>
+</div>
+
+<div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
+<div class="toast" id="toast"></div>
+<datalist id="entityList"></datalist>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+<script src="assets/app.js?v=0.4.0"></script>
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
+</body>
+</html>
