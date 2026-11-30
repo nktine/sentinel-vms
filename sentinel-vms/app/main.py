@@ -300,7 +300,8 @@ async def test_camera(camera_id: str):
     except asyncio.TimeoutError:
         event("camera_test_timeout", f"Délai dépassé lors du test : {c['name']}", camera_id)
         raise HTTPException(504, "La caméra ne répond pas dans le délai imparti.")
-\n@app.post("/api/cameras/{camera_id}/live/start")
+
+@app.post("/api/cameras/{camera_id}/live/start")
 async def live_start(camera_id: str):
     await start_live(camera_id)
     return {"ok":True,"message":"Démarrage du flux demandé"}
