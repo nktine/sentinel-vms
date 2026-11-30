@@ -12,8 +12,9 @@ BASE = Path("/app/app")
 DATA = Path("/data")
 LIVE = DATA / "live"
 RECORDINGS = DATA / "recordings"
+EVENT_MEDIA = DATA / "events"
 DB = DATA / "sentinel.db"
-for folder in (DATA, LIVE, RECORDINGS):
+for folder in (DATA, LIVE, RECORDINGS, EVENT_MEDIA):
     folder.mkdir(parents=True, exist_ok=True)
 os.chmod(DATA, 0o700)
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -201,6 +202,7 @@ app = FastAPI(title="SENTINEL VMS", docs_url=None, redoc_url=None, lifespan=life
 app.mount("/assets", StaticFiles(directory=str(BASE/"assets")), name="assets")
 app.mount("/media/live", StaticFiles(directory=str(LIVE)), name="live-media")
 app.mount("/media/recordings", StaticFiles(directory=str(RECORDINGS)), name="recording-media")
+app.mount("/media/events", StaticFiles(directory=str(EVENT_MEDIA)), name="event-media")
 
 class CameraUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
