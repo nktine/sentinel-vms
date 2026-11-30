@@ -1,0 +1,20 @@
+name: Validate SENTINEL
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python syntax
+        run: python -m py_compile sentinel-vms/app/main.py
+      - name: JavaScript syntax
+        run: node --check sentinel-vms/app/assets/app.js
+      - name: Validate required app files
+        run: test -s sentinel-vms/config.yaml && test -s sentinel-vms/Dockerfile && test -s sentinel-vms/app/index.html
