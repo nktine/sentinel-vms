@@ -402,3 +402,12 @@ def delete_recording(camera_id: str, filename: str):
     target.unlink()
     event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
     return {"ok": True}
+
+@app.get("/manifest.webmanifest")
+def pwa_manifest():
+    return FileResponse(BASE / "manifest.webmanifest", media_type="application/manifest+json")
+
+@app.get("/sw.js")
+def pwa_service_worker():
+    return FileResponse(BASE / "sw.js", media_type="application/javascript",
+                        headers={"Cache-Control":"no-cache","Service-Worker-Allowed":"./"})
