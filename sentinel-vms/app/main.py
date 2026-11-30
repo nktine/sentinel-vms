@@ -1,70 +1,289 @@
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+import asyncio, json, logging, os, re, sqlite3, time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-import json, os
+from urllib.parse import quote
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, IPvAnyAddress, field_validator
 
+BASE = Path("/app/app")
 DATA = Path("/data")
-DATA.mkdir(parents=True, exist_ok=True)
-CONFIG = DATA / "sentinel.json"
-DEFAULT = {
-    "cameras": [
-        {"id": "rex3d", "name": "IMOU Rex 3D", "location": "Intérieur", "ip": "", "username": "", "password": "", "enabled": False},
-        {"id": "cruiser2", "name": "IMOU Cruiser 2", "location": "Extérieur", "ip": "", "username": "", "password": "", "enabled": False}
-    ]
-}
+LIVE = DATA / "live"
+RECORDINGS = DATA / "recordings"
+DB = DATA / "sentinel.db"
+for folder in (DATA, LIVE, RECORDINGS):
+    folder.mkdir(parents=True, exist_ok=True)
+os.chmod(DATA, 0o700)
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+log = logging.getLogger("sentinel")
+PROCESSES = {}
+LOCK = asyncio.Lock()
 
-def load_config():
-    if CONFIG.exists():
+DEFAULT_CAMERAS = [
+    ("rex3d", "IMOU Rex 3D", "Intérieur"),
+    ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
+]
+
+def db():
+    con = sqlite3.connect(DB, timeout=15)
+    con.row_factory = sqlite3.Row
+    return con
+
+def init_db():
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS cameras(
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT DEFAULT '',
+            ip TEXT DEFAULT '', port INTEGER DEFAULT 554, username TEXT DEFAULT '',
+            password TEXT DEFAULT '', rtsp_path TEXT DEFAULT '/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif',
+            enabled INTEGER DEFAULT 0, auto_record INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, kind TEXT NOT NULL,
+            message TEXT NOT NULL, created_at TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+        for cid, name, location in DEFAULT_CAMERAS:
+            con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at) VALUES(?,?,?,?,?)",
+                        (cid, name, location, now(), now()))
+        con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('retention_days','7')")
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def event(kind, message, camera_id=None):
+    with db() as con:
+        con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
+                    (camera_id, kind, message, now()))
+
+def camera_rows():
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM cameras ORDER BY rowid")]
+
+def public_camera(c):
+    return {k: c[k] for k in ("id","name","location","ip","port","username","rtsp_path","enabled","auto_record")} | {
+        "password_configured": bool(c.get("password")), "configured": bool(c.get("ip") and c.get("username") and c.get("password"))
+    }
+
+def rtsp_url(c):
+    user = quote(c["username"] or "", safe="")
+    password = quote(c["password"] or "", safe="")
+    auth = f"{user}:{password}@" if user or password else ""
+    path = c["rtsp_path"] or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"rtsp://{auth}{c['ip']}:{int(c['port'])}{path}"
+
+def ffmpeg_ok():
+    return os.system("command -v ffmpeg >/dev/null 2>&1") == 0
+
+async def stop_process(key):
+    proc = PROCESSES.pop(key, None)
+    if proc and proc.returncode is None:
+        proc.terminate()
         try:
-            data = json.loads(CONFIG.read_text())
-            if isinstance(data, dict) and isinstance(data.get("cameras"), list):
-                return data
+            await asyncio.wait_for(proc.wait(), timeout=4)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+async def start_process(key, args):
+    await stop_process(key)
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    PROCESSES[key] = proc
+    return proc
+
+async def start_live(camera_id):
+    async with LOCK:
+        c = next((x for x in camera_rows() if x["id"] == camera_id), None)
+        if not c:
+            raise HTTPException(404, "Caméra inconnue")
+        if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
+            raise HTTPException(400, "Activez et configurez la caméra (IP, identifiant et mot de passe).")
+        if not ffmpeg_ok():
+            raise HTTPException(503, "FFmpeg n'est pas installé dans cette version.")
+        outdir = LIVE / camera_id
+        outdir.mkdir(parents=True, exist_ok=True)
+        for f in outdir.glob("*"):
+            if f.is_file():
+                f.unlink(missing_ok=True)
+        args = ["ffmpeg","-hide_banner","-loglevel","error","-rtsp_transport","tcp","-i",rtsp_url(c),
+                "-map","0:v:0","-an","-c:v","copy","-f","hls","-hls_time","2","-hls_list_size","8",
+                "-hls_flags","delete_segments+append_list+omit_endlist",
+                "-hls_segment_filename",str(outdir/"seg_%06d.ts"),str(outdir/"index.m3u8")]
+        proc = await start_process("live:"+camera_id, args)
+        event("stream_started", f"Flux en direct demandé pour {c['name']}", camera_id)
+        return proc
+
+async def start_recording(camera_id):
+    async with LOCK:
+        c = next((x for x in camera_rows() if x["id"] == camera_id), None)
+        if not c or not c["enabled"] or not c["auto_record"] or not c["ip"] or not c["password"]:
+            return
+        if not ffmpeg_ok():
+            return
+        outdir = RECORDINGS / camera_id
+        outdir.mkdir(parents=True, exist_ok=True)
+        pattern = str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")
+        args = ["ffmpeg","-hide_banner","-loglevel","error","-rtsp_transport","tcp","-i",rtsp_url(c),
+                "-map","0:v:0","-map","0:a?","-c","copy","-f","segment","-segment_time","300",
+                "-segment_atclocktime","1","-reset_timestamps","1","-strftime","1","-segment_format","mp4",pattern]
+        proc = await start_process("record:"+camera_id, args)
+        event("recording_started", f"Enregistrement automatique activé pour {c['name']}", camera_id)
+
+async def reconcile_recordings():
+    for c in camera_rows():
+        key = "record:"+c["id"]
+        proc = PROCESSES.get(key)
+        if c["enabled"] and c["auto_record"] and c["ip"] and c["password"]:
+            if proc is None or proc.returncode is not None:
+                try:
+                    await start_recording(c["id"])
+                except Exception as exc:
+                    log.warning("Recording start failed for %s: %s", c["id"], type(exc).__name__)
+        elif proc:
+            await stop_process(key)
+
+async def maintenance():
+    while True:
+        try:
+            await reconcile_recordings()
+            with db() as con:
+                days = int(con.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()[0])
+            cutoff = time.time() - days * 86400
+            for f in RECORDINGS.rglob("*.mp4"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
+            for key, proc in list(PROCESSES.items()):
+                if proc.returncode is not None:
+                    PROCESSES.pop(key, None)
+                    if key.startswith("record:"):
+                        event("recording_stopped", "Le processus d'enregistrement s'est arrêté", key.split(":",1)[1])
         except Exception:
-            pass
-    return DEFAULT.copy()
+            log.exception("Maintenance error")
+        await asyncio.sleep(20)
 
-def save_config(data):
-    CONFIG.write_text(json.dumps(data, indent=2))
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    task = asyncio.create_task(maintenance())
+    yield
+    task.cancel()
+    for key in list(PROCESSES):
+        await stop_process(key)
 
-app = FastAPI(title="SENTINEL VMS", docs_url=None, redoc_url=None)
-app.mount("/assets", StaticFiles(directory="/app/app/assets"), name="assets")
+app = FastAPI(title="SENTINEL VMS", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.mount("/assets", StaticFiles(directory=str(BASE/"assets")), name="assets")
+app.mount("/media", StaticFiles(directory=str(DATA)), name="media")
 
 class CameraUpdate(BaseModel):
-    name: str = Field(max_length=60)
+    name: str = Field(min_length=1, max_length=60)
     location: str = Field(default="", max_length=60)
     ip: str = Field(default="", max_length=100)
+    port: int = Field(default=554, ge=1, le=65535)
     username: str = Field(default="", max_length=100)
     password: str = Field(default="", max_length=200)
+    rtsp_path: str = Field(default="/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif", max_length=500)
     enabled: bool = False
+    auto_record: bool = False
+
+    @field_validator("ip")
+    @classmethod
+    def validate_ip_or_host(cls, value):
+        value = value.strip()
+        if value and not re.fullmatch(r"[A-Za-z0-9.-]{1,100}", value):
+            raise ValueError("Adresse IP ou nom d'hôte invalide")
+        return value
+
+    @field_validator("rtsp_path")
+    @classmethod
+    def validate_path(cls, value):
+        value = value.strip()
+        if not value.startswith("/"):
+            value = "/" + value
+        if "\r" in value or "\n" in value:
+            raise ValueError("Chemin RTSP invalide")
+        return value
+
+class SettingsUpdate(BaseModel):
+    retention_days: int = Field(ge=1, le=90)
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return Path("/app/app/index.html").read_text()
+    return (BASE/"index.html").read_text()
 
 @app.get("/api/status")
 def status():
-    cfg = load_config()
-    return {"application": "SENTINEL VMS", "version": "0.1.0", "state": "running",
-            "camera_count": len(cfg["cameras"]), "configured_count": sum(1 for c in cfg["cameras"] if c.get("ip")),
-            "video_engine": "not_configured", "recording": "not_available"}
+    cams = camera_rows()
+    live = sum(1 for c in cams if (p:=PROCESSES.get("live:"+c["id"])) and p.returncode is None)
+    rec = sum(1 for c in cams if (p:=PROCESSES.get("record:"+c["id"])) and p.returncode is None)
+    count = sum(1 for _ in RECORDINGS.rglob("*.mp4"))
+    return {"application":"SENTINEL VMS","version":"0.2.0","state":"running","camera_count":len(cams),
+            "configured_count":sum(1 for c in cams if c["ip"] and c["username"] and c["password"]),
+            "live_count":live,"recording_count":rec,"archive_count":count,"ffmpeg":ffmpeg_ok()}
 
 @app.get("/api/cameras")
 def cameras():
-    # Do not return camera passwords to the browser.
-    return [{**{k:v for k,v in c.items() if k != "password"}, "password_configured": bool(c.get("password"))} for c in load_config()["cameras"]]
+    return [public_camera(c) for c in camera_rows()]
 
 @app.put("/api/cameras/{camera_id}")
-def update_camera(camera_id: str, update: CameraUpdate):
-    cfg = load_config()
-    for i, camera in enumerate(cfg["cameras"]):
-        if camera["id"] == camera_id:
-            item = update.model_dump()
-            if not item["password"]:
-                item["password"] = camera.get("password", "")
-            item["id"] = camera_id
-            cfg["cameras"][i] = item
-            save_config(cfg)
-            return {"ok": True, "camera": {k:v for k,v in item.items() if k != "password"}}
-    raise HTTPException(status_code=404, detail="Caméra inconnue")
+async def update_camera(camera_id: str, update: CameraUpdate):
+    cams = camera_rows()
+    old = next((c for c in cams if c["id"] == camera_id), None)
+    if not old:
+        raise HTTPException(404, "Caméra inconnue")
+    item = update.model_dump()
+    if not item["password"]:
+        item["password"] = old["password"]
+    with db() as con:
+        con.execute("""UPDATE cameras SET name=?,location=?,ip=?,port=?,username=?,password=?,rtsp_path=?,
+            enabled=?,auto_record=?,updated_at=? WHERE id=?""",
+            (item["name"],item["location"],item["ip"],item["port"],item["username"],item["password"],
+             item["rtsp_path"],int(item["enabled"]),int(item["auto_record"]),now(),camera_id))
+    os.chmod(DB, 0o600)
+    await stop_process("live:"+camera_id)
+    await stop_process("record:"+camera_id)
+    event("camera_updated", f"Configuration mise à jour : {item['name']}", camera_id)
+    return {"ok":True,"camera":public_camera(next(c for c in camera_rows() if c["id"]==camera_id))}
+
+@app.post("/api/cameras/{camera_id}/live/start")
+async def live_start(camera_id: str):
+    await start_live(camera_id)
+    return {"ok":True,"message":"Démarrage du flux demandé"}
+
+@app.post("/api/cameras/{camera_id}/live/stop")
+async def live_stop(camera_id: str):
+    await stop_process("live:"+camera_id)
+    return {"ok":True}
+
+@app.get("/api/recordings")
+def recordings(camera_id: str = ""):
+    result=[]
+    for f in RECORDINGS.rglob("*.mp4"):
+        if camera_id and f.parent.name != camera_id:
+            continue
+        result.append({"name":f.name,"camera_id":f.parent.name,"size":f.stat().st_size,
+                       "created":datetime.fromtimestamp(f.stat().st_mtime,timezone.utc).isoformat(),
+                       "url":f"/media/recordings/{f.parent.name}/{f.name}"})
+    return sorted(result,key=lambda x:x["created"],reverse=True)
+
+@app.get("/api/events")
+def events(limit: int = 100):
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",(min(max(limit,1),500),))]
+
+@app.get("/api/settings")
+def settings():
+    with db() as con:
+        return {"retention_days":int(con.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()[0])}
+
+@app.put("/api/settings")
+def update_settings(data: SettingsUpdate):
+    with db() as con:
+        con.execute("UPDATE settings SET value=? WHERE key='retention_days'",(str(data.retention_days),))
+    event("settings_updated",f"Rétention des archives : {data.retention_days} jours")
+    return {"ok":True}
+
+@app.get("/api/health")
+def health():
+    return {"ok":True,"ffmpeg":ffmpeg_ok(),"database":DB.exists()}
