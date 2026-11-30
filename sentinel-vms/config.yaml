@@ -1,5 +1,5 @@
 name: "SENTINEL VMS"
-version: "0.1.0"
+version: "0.1.1"
 slug: "sentinel_vms"
 description: "Video Management System léger pour Home Assistant"
 url: "https://github.com/nktine/sentinel-vms"
@@ -16,10 +16,6 @@ panel_title: SENTINEL
 panel_admin: false
 ports: {}
 ports_description: {}
-map:
-  - type: addon_config
-    read_only: false
-    path: /data
 options:
   log_level: info
 schema:
