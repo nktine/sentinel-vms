@@ -54,6 +54,21 @@ def init_db():
             con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at) VALUES(?,?,?,?,?)",
                         (cid, name, location, now(), now()))
         con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('retention_days','7')")
+    # Importer les éventuels réglages JSON de la version initiale.
+    legacy = DATA / "sentinel.json"
+    if legacy.exists():
+        try:
+            old = json.loads(legacy.read_text())
+            with db() as con:
+                for cam in old.get("cameras", []):
+                    if cam.get("id") in {x[0] for x in DEFAULT_CAMERAS}:
+                        con.execute("""UPDATE cameras SET name=?,location=?,ip=?,username=?,password=?,enabled=?,updated_at=?
+                            WHERE id=?""", (cam.get("name",""),cam.get("location",""),cam.get("ip",""),
+                            cam.get("username",""),cam.get("password",""),int(bool(cam.get("enabled"))),now(),cam["id"]))
+        except Exception:
+            log.warning("Legacy settings migration skipped")
+    if DB.exists():
+        os.chmod(DB, 0o600)
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -182,7 +197,8 @@ async def lifespan(app):
 
 app = FastAPI(title="SENTINEL VMS", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=str(BASE/"assets")), name="assets")
-app.mount("/media", StaticFiles(directory=str(DATA)), name="media")
+app.mount("/media/live", StaticFiles(directory=str(LIVE)), name="live-media")
+app.mount("/media/recordings", StaticFiles(directory=str(RECORDINGS)), name="recording-media")
 
 class CameraUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
