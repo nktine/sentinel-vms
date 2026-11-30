@@ -1,5 +1,5 @@
 import asyncio, json, logging, os, re, sqlite3, time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -26,10 +26,18 @@ DEFAULT_CAMERAS = [
     ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
 ]
 
+@contextmanager
 def db():
     con = sqlite3.connect(DB, timeout=15)
     con.row_factory = sqlite3.Row
-    return con
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 def init_db():
     with db() as con:
@@ -126,7 +134,7 @@ async def start_recording(camera_id):
         outdir.mkdir(parents=True, exist_ok=True)
         pattern = str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")
         args = ["ffmpeg","-hide_banner","-loglevel","error","-rtsp_transport","tcp","-i",rtsp_url(c),
-                "-map","0:v:0","-map","0:a?","-c","copy","-f","segment","-segment_time","300",
+                "-map","0:v:0","-an","-c:v","copy","-f","segment","-segment_time","300",
                 "-segment_atclocktime","1","-reset_timestamps","1","-strftime","1","-segment_format","mp4",pattern]
         proc = await start_process("record:"+camera_id, args)
         event("recording_started", f"Enregistrement automatique activé pour {c['name']}", camera_id)
@@ -246,7 +254,33 @@ async def update_camera(camera_id: str, update: CameraUpdate):
     event("camera_updated", f"Configuration mise à jour : {item['name']}", camera_id)
     return {"ok":True,"camera":public_camera(next(c for c in camera_rows() if c["id"]==camera_id))}
 
-@app.post("/api/cameras/{camera_id}/live/start")
+
+@app.post("/api/cameras/{camera_id}/test")
+async def test_camera(camera_id: str):
+    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
+    if not c:
+        raise HTTPException(404, "Caméra inconnue")
+    if not c["ip"] or not c["username"] or not c["password"]:
+        raise HTTPException(400, "Renseignez l'adresse, l'identifiant et le mot de passe avant le test.")
+    if not ffmpeg_ok():
+        raise HTTPException(503, "FFmpeg / ffprobe n'est pas installé.")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe","-v","error","-rtsp_transport","tcp","-select_streams","v:0",
+            "-show_entries","stream=codec_name,width,height","-of","json","-read_intervals","%+3",
+            "-i",rtsp_url(c),stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        if proc.returncode != 0:
+            event("camera_test_failed", f"Échec du test de connexion : {c['name']}", camera_id)
+            raise HTTPException(502, "Connexion RTSP impossible. Vérifiez l'adresse, les identifiants, le chemin RTSP et le réseau.")
+        info = json.loads(stdout.decode("utf-8", errors="replace"))
+        stream = (info.get("streams") or [{}])[0]
+        event("camera_test_ok", f"Connexion RTSP validée : {c['name']}", camera_id)
+        return {"ok":True,"codec":stream.get("codec_name","inconnu"),"width":stream.get("width"),"height":stream.get("height")}
+    except asyncio.TimeoutError:
+        event("camera_test_timeout", f"Délai dépassé lors du test : {c['name']}", camera_id)
+        raise HTTPException(504, "La caméra ne répond pas dans le délai imparti.")
+\n@app.post("/api/cameras/{camera_id}/live/start")
 async def live_start(camera_id: str):
     await start_live(camera_id)
     return {"ok":True,"message":"Démarrage du flux demandé"}
