@@ -67,6 +67,8 @@ def init_db():
                             cam.get("username",""),cam.get("password",""),int(bool(cam.get("enabled"))),now(),cam["id"]))
         except Exception:
             log.warning("Legacy settings migration skipped")
+        else:
+            legacy.rename(DATA / "sentinel.json.migrated")
     if DB.exists():
         os.chmod(DB, 0o600)
 
@@ -242,7 +244,7 @@ def status():
     live = sum(1 for c in cams if (p:=PROCESSES.get("live:"+c["id"])) and p.returncode is None)
     rec = sum(1 for c in cams if (p:=PROCESSES.get("record:"+c["id"])) and p.returncode is None)
     count = sum(1 for _ in RECORDINGS.rglob("*.mp4"))
-    return {"application":"SENTINEL VMS","version":"0.2.0","state":"running","camera_count":len(cams),
+    return {"application":"SENTINEL VMS","version":"0.2.1","state":"running","camera_count":len(cams),
             "configured_count":sum(1 for c in cams if c["ip"] and c["username"] and c["password"]),
             "live_count":live,"recording_count":rec,"archive_count":count,"ffmpeg":ffmpeg_ok()}
 
