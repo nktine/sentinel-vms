@@ -1,11 +1,17 @@
-ARG BUILD_FROM
+ARG BUILD_FROM=ghcr.io/home-assistant/base:3.24
 FROM ${BUILD_FROM}
-ENV PYTHONUNBUFFERED=1
-RUN apk add --no-cache python3 py3-pip ffmpeg tzdata
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN apk add --no-cache python3 py3-pip ffmpeg tzdata \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
+       fastapi==0.115.12 uvicorn==0.34.2 pydantic==2.11.4
+
 WORKDIR /app
-COPY requirements.txt .
-RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 COPY app/ ./app/
-RUN mkdir -p /data/live /data/recordings && chmod 700 /data
+RUN mkdir -p /data/live /data/recordings \
+    && chmod 700 /data
+
 EXPOSE 8099
 CMD ["python3", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8099"]
