@@ -1,7 +1,7 @@
 name: "SENTINEL VMS"
-version: "0.2.1"
+version: "0.3.0"
 slug: "sentinel_vms"
-description: "Vidéosurveillance légère avec direct RTSP et enregistrement local"
+description: "VMS résidentiel avec vidéo locale, stockage et intégration Home Assistant"
 url: "https://github.com/nktine/sentinel-vms"
 arch:
   - aarch64
@@ -11,9 +11,11 @@ boot: auto
 init: false
 ingress: true
 ingress_port: 8099
+ingress_stream: true
 panel_icon: mdi:cctv
 panel_title: SENTINEL
 panel_admin: false
+homeassistant_api: true
 ports: {}
 ports_description: {}
 options:
