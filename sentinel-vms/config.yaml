@@ -1,7 +1,7 @@
 name: "SENTINEL VMS"
-version: "0.1.1"
+version: "0.2.0"
 slug: "sentinel_vms"
-description: "Video Management System léger pour Home Assistant"
+description: "Vidéosurveillance légère avec direct RTSP et enregistrement local"
 url: "https://github.com/nktine/sentinel-vms"
 arch:
   - aarch64
