@@ -1,7 +1,7 @@
 name: "SENTINEL VMS"
-version: "0.3.1"
+version: "0.3.2"
 slug: "sentinel_vms"
-description: "VMS résidentiel avec vidéo locale, stockage et intégration Home Assistant"
+description: "VMS autonome résidentiel avec vidéo locale, stockage et interface web"
 url: "https://github.com/nktine/sentinel-vms"
 arch:
   - aarch64
