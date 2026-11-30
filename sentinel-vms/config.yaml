@@ -11,11 +11,9 @@ boot: auto
 init: false
 ingress: true
 ingress_port: 8099
-ingress_stream: true
 panel_icon: mdi:cctv
 panel_title: SENTINEL
 panel_admin: false
-homeassistant_api: true
 ports: {}
 ports_description: {}
 options:
