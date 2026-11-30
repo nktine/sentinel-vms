@@ -1,0 +1,12 @@
+{
+  "name": "SENTINEL VMS",
+  "short_name": "SENTINEL",
+  "description": "Console privée de vidéosurveillance",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#080f1b",
+  "theme_color": "#080f1b",
+  "icons": []
+}
