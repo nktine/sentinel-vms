@@ -53,7 +53,7 @@ def status():
 @app.get("/api/cameras")
 def cameras():
     # Do not return camera passwords to the browser.
-    return [{k:v for k,v in c.items() if k != "password"} for c in load_config()["cameras"]]
+    return [{**{k:v for k,v in c.items() if k != "password"}, "password_configured": bool(c.get("password"))} for c in load_config()["cameras"]]
 
 @app.put("/api/cameras/{camera_id}")
 def update_camera(camera_id: str, update: CameraUpdate):
