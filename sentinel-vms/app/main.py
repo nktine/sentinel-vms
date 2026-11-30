@@ -51,6 +51,7 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, kind TEXT NOT NULL,
             message TEXT NOT NULL, created_at TEXT NOT NULL)""")
         con.execute("""CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS event_media(event_id INTEGER PRIMARY KEY, snapshot TEXT, clip TEXT, category TEXT, analysis TEXT)""")
         for cid, name, location in DEFAULT_CAMERAS:
             con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at) VALUES(?,?,?,?,?)",
                         (cid, name, location, now(), now()))
