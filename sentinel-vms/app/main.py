@@ -339,3 +339,64 @@ def update_settings(data: SettingsUpdate):
 @app.get("/api/health")
 def health():
     return {"ok":True,"ffmpeg":ffmpeg_ok(),"database":DB.exists()}
+
+@app.get("/api/cameras/{camera_id}/health")
+async def camera_health(camera_id: str):
+    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
+    if not c:
+        raise HTTPException(404, "Caméra inconnue")
+    if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
+        return {"online": False, "configured": False}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height", "-of", "json", "-read_intervals", "%+2",
+            "-i", rtsp_url(c), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=7)
+        if proc.returncode:
+            return {"online": False, "configured": True}
+        stream = (json.loads(out.decode("utf-8", errors="replace")).get("streams") or [{}])[0]
+        return {"online": True, "configured": True, "codec": stream.get("codec_name"),
+                "width": stream.get("width"), "height": stream.get("height")}
+    except asyncio.TimeoutError:
+        return {"online": False, "configured": True, "timeout": True}
+
+@app.post("/api/cameras/{camera_id}/snapshot")
+async def camera_snapshot(camera_id: str):
+    c = next((x for x in camera_rows() if x["id"] == camera_id), None)
+    if not c:
+        raise HTTPException(404, "Caméra inconnue")
+    if not c["enabled"] or not c["ip"] or not c["username"] or not c["password"]:
+        raise HTTPException(400, "Caméra non configurée ou désactivée.")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    filename = f"{camera_id}_{stamp}.jpg"
+    target = EVENT_MEDIA / filename
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
+            "-i", rtsp_url(c), "-frames:v", "1", "-q:v", "2", "-y", str(target),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        await asyncio.wait_for(proc.wait(), timeout=12)
+        if proc.returncode or not target.exists() or target.stat().st_size < 1000:
+            target.unlink(missing_ok=True)
+            raise HTTPException(502, "Capture impossible : vérifiez le flux RTSP.")
+    except asyncio.TimeoutError:
+        target.unlink(missing_ok=True)
+        raise HTTPException(504, "Délai dépassé pendant la capture.")
+    with db() as con:
+        cur = con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
+                          (camera_id, "snapshot", f"Capture : {c['name']}", now()))
+        event_id = cur.lastrowid
+    return {"ok": True, "event_id": event_id, "image": f"media/events/{filename}"}
+
+@app.delete("/api/recordings/{camera_id}/{filename}")
+def delete_recording(camera_id: str, filename: str):
+    if camera_id not in {c["id"] for c in camera_rows()} or Path(filename).name != filename or not filename.endswith(".mp4"):
+        raise HTTPException(400, "Archive invalide")
+    folder = (RECORDINGS / camera_id).resolve()
+    target = (folder / filename).resolve()
+    if target.parent != folder or not target.is_file():
+        raise HTTPException(404, "Archive introuvable")
+    target.unlink()
+    event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
+    return {"ok": True}
