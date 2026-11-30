@@ -1,0 +1,622 @@
+"""Moteur SENTINEL : flux en direct, enregistrement, détections, clips, analyse IA, notifications,
+vie privée automatique, pilotage TV et maintenance."""
+import asyncio
+import json
+import logging
+import os
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from . import ha, store
+
+log = logging.getLogger("sentinel.engine")
+
+PROCESSES = {}           # clé → asyncio.subprocess.Process
+LIVE_SEEN = {}           # (caméra, qualité) → dernier accès (monotonic)
+LIVE_IDLE_SECONDS = 45
+LOCK = asyncio.Lock()
+MOTION = {}              # caméra → {"state": "on"/"off", "incident": id, "busy": bool}
+PRIVACY_OVERRIDE = {}    # caméra → état de la règle au moment où l'utilisateur a levé le masque
+CATEGORIES = ["personne", "animal", "vehicule", "livraison", "mouvement", "capture", "manuel", "autre"]
+LEVELS = ["info", "attention", "alerte"]
+
+
+# ---------------------------------------------------------------- utilitaires
+def ffmpeg_ok():
+    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def rtsp_url(c, sub=False):
+    user = quote(c["username"] or "", safe="")
+    password = quote(c["password"] or "", safe="")
+    auth = f"{user}:{password}@" if user or password else ""
+    path = (c.get("sub_path") if sub else c.get("rtsp_path")) or c.get("rtsp_path") or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"rtsp://{auth}{c['ip']}:{int(c['port'])}{path}"
+
+
+def is_masked(c):
+    ent = c["ha_map"].get("privacy")
+    if ent and ha.state(ent):
+        return ha.value(ent) == "on"
+    return bool(c.get("privacy_local"))
+
+
+def running(key):
+    p = PROCESSES.get(key)
+    return p is not None and p.returncode is None
+
+
+async def stop_process(key):
+    proc = PROCESSES.pop(key, None)
+    if proc and proc.returncode is None:
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=4)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+
+async def start_process(key, args):
+    await stop_process(key)
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    PROCESSES[key] = proc
+    return proc
+
+
+async def run(args, timeout):
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode, out
+
+
+async def probe(c, sub=False, timeout=8):
+    rc, out = await run(["ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
+                         "-show_entries", "stream=codec_name,width,height", "-of", "json",
+                         "-i", rtsp_url(c, sub)], timeout)
+    if rc != 0:
+        return None
+    stream = (json.loads(out.decode("utf-8", "replace")).get("streams") or [{}])[0]
+    info = {"codec": stream.get("codec_name") or "", "width": stream.get("width"), "height": stream.get("height")}
+    store.update_camera(c["id"], {"sub_codec" if sub else "codec": info["codec"]})
+    return info
+
+
+# ---------------------------------------------------------------- direct
+def live_dir(camera_id, quality):
+    return store.LIVE / camera_id / quality
+
+
+def touch_live(camera_id, quality):
+    LIVE_SEEN[(camera_id, quality)] = time.monotonic()
+
+
+async def start_live(c, quality):
+    """Démarre (ou réutilise) le flux HLS d'une caméra. Une seule session HD par caméra."""
+    quality = "sd" if quality == "sd" else "hd"
+    key = f"live:{c['id']}:{quality}"
+    playlist = live_dir(c["id"], quality) / "index.m3u8"
+    touch_live(c["id"], quality)
+    async with LOCK:
+        if not running(key):
+            outdir = live_dir(c["id"], quality)
+            outdir.mkdir(parents=True, exist_ok=True)
+            for f in outdir.glob("*"):
+                if f.is_file():
+                    f.unlink(missing_ok=True)
+            sub = quality == "sd" and bool(c.get("sub_path"))
+            codec = (c.get("sub_codec") if sub else c.get("codec")) or ""
+            args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+                    "-rtsp_transport", "tcp", "-i", rtsp_url(c, sub),
+                    "-map", "0:v:0", "-an", "-c:v", "copy"]
+            if codec in ("hevc", "h265"):
+                args += ["-tag:v", "hvc1"]  # lecture H.265 dans Safari / Chrome (MSE)
+            args += ["-f", "hls", "-hls_time", "1", "-hls_list_size", "6",
+                     "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+                     "-hls_flags", "delete_segments+append_list+omit_endlist+independent_segments",
+                     "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(playlist)]
+            await start_process(key, args)
+            store.event("stream_started", f"Flux {quality.upper()} démarré : {c['name']}", c["id"])
+    # attendre la première liste de lecture pour une première image rapide
+    for _ in range(40):
+        if playlist.exists() and playlist.stat().st_size > 0:
+            break
+        if not running(key):
+            raise RuntimeError("Le flux n'a pas pu démarrer : vérifiez la caméra et le chemin RTSP.")
+        await asyncio.sleep(0.25)
+    return f"media/live/{quote(c['id'])}/{quality}/index.m3u8"
+
+
+async def stop_live(camera_id, quality=None):
+    for q in ([quality] if quality else ["hd", "sd"]):
+        await stop_process(f"live:{camera_id}:{q}")
+        LIVE_SEEN.pop((camera_id, q), None)
+
+
+async def reap_live():
+    cams = {c["id"]: c for c in store.cameras()}
+    for key in [k for k in PROCESSES if k.startswith("live:")]:
+        _, cid, q = key.split(":")
+        c = cams.get(cid)
+        keep = c and q == "sd" and c.get("preload_sd") and c.get("enabled") and not is_masked(c)
+        idle = time.monotonic() - LIVE_SEEN.get((cid, q), 0) > LIVE_IDLE_SECONDS
+        if not c or (c and is_masked(c)) or (idle and not keep):
+            await stop_live(cid, q)
+    for c in cams.values():  # préchauffage des flux SD
+        if c.get("preload_sd") and c.get("enabled") and store.configured(c) and not is_masked(c) \
+                and not running(f"live:{c['id']}:sd"):
+            try:
+                await start_live(c, "sd")
+            except Exception as exc:
+                log.debug("preload failed %s: %s", c["id"], exc)
+
+
+# ---------------------------------------------------------------- enregistrement continu
+async def start_recording(c):
+    if not ffmpeg_ok():
+        return
+    outdir = store.RECORDINGS / c["id"]
+    outdir.mkdir(parents=True, exist_ok=True)
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", rtsp_url(c),
+            "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment", "-segment_time", "300",
+            "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
+            "-segment_format", "mp4", "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")]
+    await start_process("record:" + c["id"], args)
+    store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
+
+
+async def reconcile_recordings():
+    for c in store.cameras():
+        key = "record:" + c["id"]
+        want = c["enabled"] and c["auto_record"] and store.configured(c) and not is_masked(c)
+        if want and not running(key):
+            try:
+                await start_recording(c)
+            except Exception as exc:
+                log.warning("Recording start failed for %s: %s", c["id"], type(exc).__name__)
+        elif not want and key in PROCESSES:
+            await stop_process(key)
+
+
+# ---------------------------------------------------------------- captures et clips
+def _source(c):
+    """Entrée ffmpeg pour une capture : le flux SD local s'il tourne déjà (pas de connexion de plus
+    à la caméra, et ~2 s d'images avant le mouvement), sinon le sous-flux RTSP."""
+    playlist = live_dir(c["id"], "sd") / "index.m3u8"
+    if running(f"live:{c['id']}:sd") and playlist.exists():
+        return ["-live_start_index", "-3", "-i", str(playlist)]
+    return ["-rtsp_transport", "tcp", "-i", rtsp_url(c, sub=bool(c.get("sub_path")))]
+
+
+async def capture_frames(c, count=3, spacing=1.5, hd=False):
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    pattern = store.EVENT_MEDIA / f"{c['id']}_{stamp}_%d.jpg"
+    src = ["-rtsp_transport", "tcp", "-i", rtsp_url(c)] if hd else _source(c)
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *src, "-an",
+            "-vf", f"fps=1/{spacing}", "-frames:v", str(count), "-q:v", "3", "-y", str(pattern)]
+    try:
+        await run(args, timeout=12 + count * spacing)
+    except asyncio.TimeoutError:
+        pass
+    files = [store.EVENT_MEDIA / f"{c['id']}_{stamp}_{i}.jpg" for i in range(1, count + 1)]
+    return [f.name for f in files if f.exists() and f.stat().st_size > 1000]
+
+
+async def record_clip(c, seconds):
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target = store.EVENT_MEDIA / f"{c['id']}_{stamp}.mp4"
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *_source(c), "-map", "0:v:0", "-an",
+            "-c:v", "copy", "-t", str(seconds), "-movflags", "+faststart", "-y", str(target)]
+    codec = c.get("sub_codec") or c.get("codec")
+    if codec in ("hevc", "h265"):
+        args[-2:-2] = ["-tag:v", "hvc1"]
+    try:
+        await run(args, timeout=seconds + 20)
+    except asyncio.TimeoutError:
+        pass
+    if target.exists() and target.stat().st_size > 10000:
+        return target.name
+    target.unlink(missing_ok=True)
+    return None
+
+
+# ---------------------------------------------------------------- contexte et analyse IA
+def presence_context(cfg):
+    people = [p for p in cfg["presence"]["people"] if ha.valid_entity(p)]
+    home = [ha.friendly(p) for p in people if ha.value(p) == "home"]
+    guest = cfg["presence"]["guest_entity"]
+    alarm = cfg["presence"]["alarm_entity"]
+    sun = ha.value("sun.sun")
+    return {
+        "people_known": bool(people),
+        "home": home,
+        "absent": bool(people) and not home,
+        "all_home": bool(people) and len(home) == len(people),
+        "guests": ha.value(guest) == "on" if guest else False,
+        "alarm": ha.value(alarm) if alarm else None,
+        "night": sun == "below_horizon" if sun else (datetime.now().hour >= 22 or datetime.now().hour < 7),
+    }
+
+
+def should_analyse(cfg, ctx):
+    mode = cfg["analysis"]["mode"]
+    if mode == "always":
+        return True
+    if mode == "off":
+        return False
+    return ctx["absent"] or ctx["night"] or (ctx["alarm"] not in (None, "disarmed"))
+
+
+STRUCTURE = {
+    "personne": {"description": "Une personne est-elle visible ?", "required": True, "selector": {"boolean": {}}},
+    "nombre": {"description": "Nombre de personnes visibles", "required": True,
+               "selector": {"number": {"min": 0, "max": 20, "mode": "box"}}},
+    "categorie": {"description": "Catégorie principale", "required": True,
+                  "selector": {"select": {"options": ["personne", "animal", "vehicule", "livraison", "mouvement", "autre"]}}},
+    "action": {"description": "Ce que fait le sujet principal, en quelques mots", "required": True, "selector": {"text": {}}},
+    "visage": {"description": "Un visage est-il visible ?", "required": True, "selector": {"boolean": {}}},
+    "objets": {"description": "Objets notables (colis, sac, outil…), séparés par des virgules", "selector": {"text": {}}},
+    "niveau": {"description": "info = normal, attention = inhabituel, alerte = intrusion ou danger probable",
+               "required": True, "selector": {"select": {"options": LEVELS}}},
+    "raison": {"description": "Pourquoi ce niveau, en une phrase", "required": True, "selector": {"text": {}}},
+    "description": {"description": "Résumé de 15 mots maximum", "required": True, "selector": {"text": {}}},
+    "detail": {"description": "Description détaillée de 2 à 4 phrases", "required": True, "selector": {"text": {}}},
+}
+
+
+def _instructions(c, ctx):
+    when = datetime.now().strftime("%A %d %B %Y, %H:%M")
+    parts = [
+        f"Tu analyses une détection de la caméra « {c['name']} » ({c.get('location') or 'emplacement non précisé'}).",
+        f"Date et heure : {when}. {'Il fait nuit.' if ctx['night'] else 'Il fait jour.'}",
+        ("Personne n'est à la maison." if ctx["absent"] else
+         f"À la maison : {', '.join(ctx['home'])}." if ctx["home"] else "Présence inconnue."),
+        "Des invités sont attendus ou présents." if ctx["guests"] else "",
+        f"État de l'alarme : {ctx['alarm']}." if ctx["alarm"] else "",
+        f"Décor habituel de la scène : {c['decor']}." if c.get("decor") else "",
+        "Les images sont prises à environ 1,5 seconde d'intervalle. Réponds en français, de façon factuelle,",
+        "sans inventer de détail. Les occupants qui vivent ici et se comportent normalement relèvent du niveau info.",
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def _to_ha_media(files):
+    """Copie les images dans /media/sentinel pour les transmettre à l'IA (media-source)."""
+    out = []
+    try:
+        (store.HA_MEDIA / "ia").mkdir(parents=True, exist_ok=True)
+        for f in files:
+            dst = store.HA_MEDIA / "ia" / f
+            shutil.copyfile(store.EVENT_MEDIA / f, dst)
+            out.append({"media_content_id": f"media-source://media_source/local/sentinel/ia/{f}",
+                        "media_content_type": "image/jpeg"})
+    except OSError as exc:
+        log.warning("Copie vers /media impossible : %s", exc)
+    return out
+
+
+def _cleanup_ha_media(files):
+    for f in files:
+        (store.HA_MEDIA / "ia" / f).unlink(missing_ok=True)
+
+
+async def analyse(incident_id):
+    inc = store.incident(incident_id)
+    if not inc:
+        return None
+    c = store.camera(inc["camera_id"])
+    cfg = store.settings()
+    if not c or is_masked(c):
+        return None
+    images = [m["file"] for m in inc["media"] if m["kind"] == "snapshot"][: max(1, int(cfg["analysis"]["images"]))]
+    if not images:
+        images = await capture_frames(c, count=int(cfg["analysis"]["images"]))
+        for f in images:
+            store.add_media(incident_id, "snapshot", f)
+    if not images or not ha.available():
+        store.update_incident(incident_id, analysis_state="unavailable")
+        return None
+    store.update_incident(incident_id, analysis_state="running")
+    await ha.refresh_states()
+    ctx = presence_context(cfg)
+    attachments = _to_ha_media(images)
+    started = time.monotonic()
+    result, engine = None, ""
+    try:
+        for ent in [e for e in cfg["analysis"]["engines"] if ha.valid_entity(e, {"ai_task"})]:
+            try:
+                resp = await ha.call("ai_task", "generate_data", {
+                    "task_name": f"SENTINEL {c['name']}", "entity_id": ent,
+                    "instructions": _instructions(c, ctx), "structure": STRUCTURE, "attachments": attachments,
+                }, response=True, timeout=45)
+                data = (resp or {}).get("data") if isinstance(resp, dict) else None
+                if isinstance(data, dict) and data.get("description"):
+                    result, engine = data, ent
+                    break
+            except ha.HAError as exc:
+                log.warning("Analyse IA (%s) : %s", ent, exc)
+    finally:
+        _cleanup_ha_media(images)
+    if not result:
+        store.update_incident(incident_id, analysis_state="failed")
+        return None
+    category = result.get("categorie") if result.get("categorie") in CATEGORIES else "mouvement"
+    if result.get("personne") and category in ("mouvement", "autre"):
+        category = "personne"
+    level = result.get("niveau") if result.get("niveau") in LEVELS else "info"
+    result["duree_s"] = round(time.monotonic() - started, 1)
+    result["images"] = len(images)
+    store.update_incident(incident_id, analysis=result, engine=engine, category=category, level=level,
+                          summary=str(result.get("description", ""))[:200], analysis_state="done")
+    return result
+
+
+# ---------------------------------------------------------------- notifications
+async def notify(incident_id, ctx):
+    cfg = store.settings()
+    mode = cfg["notify"]["mode"]
+    services = [s for s in cfg["notify"]["services"] if ha.valid_entity(s, {"notify"})]
+    inc = store.incident(incident_id)
+    if mode == "off" or not services or not inc:
+        return
+    level = inc["level"]
+    if mode != "always" and not (ctx["absent"] or ctx["night"] or level == "alerte"):
+        return
+    c = store.camera(inc["camera_id"]) or {"name": inc["camera_id"]}
+    a = inc.get("analysis") or {}
+    n = a.get("nombre") or 0
+    title = ("🚨 Alerte" if level == "alerte" else f"⚠️ {n} personne{'s' if n > 1 else ''}" if n else "Mouvement") \
+        + f" · {c['name']}"
+    message = a.get("detail") or inc.get("summary") or "Mouvement détecté."
+    if level == "alerte" and a.get("raison"):
+        message += f" ({a['raison']})"
+    data = {"tag": f"sentinel-{inc['camera_id']}", "group": "sentinel"}
+    snap = next((m["file"] for m in inc["media"] if m["kind"] == "snapshot"), None)
+    if snap:
+        try:
+            (store.HA_MEDIA / "notifications").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(store.EVENT_MEDIA / snap, store.HA_MEDIA / "notifications" / snap)
+            data["image"] = f"/media/local/sentinel/notifications/{snap}"
+        except OSError:
+            pass
+    if level == "alerte":
+        data["push"] = {"interruption-level": "time-sensitive"}
+    for s in services:
+        try:
+            await ha.call("notify", s.split(".", 1)[1], {"title": title, "message": message, "data": data})
+        except ha.HAError as exc:
+            log.warning("Notification %s : %s", s, exc)
+
+
+# ---------------------------------------------------------------- détections
+async def handle_motion(c):
+    """Nouveau mouvement : regroupe dans l'incident en cours ou en ouvre un, capture, clip, IA, notification."""
+    st = MOTION.setdefault(c["id"], {})
+    if st.get("busy"):
+        if st.get("incident"):
+            store.update_incident(st["incident"], last_motion_at=store.now(), ended_at=store.now())
+        return
+    st["busy"] = True
+    try:
+        cfg = store.settings()
+        gap = int(cfg["incident_gap_seconds"])
+        last = store.incidents(camera_id=c["id"], limit=1)
+        reuse = None
+        if last and last[0]["source"] == "motion" and last[0].get("last_motion_at"):
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(last[0]["last_motion_at"])
+            if age.total_seconds() <= gap:
+                reuse = last[0]["id"]
+        motion_ent = c["ha_map"].get("motion") or ""
+        category = "personne" if any(w in motion_ent for w in ("human", "humain", "personne")) else "mouvement"
+        iid = reuse or store.create_incident(c["id"], category=category, summary="Mouvement détecté")
+        st["incident"] = iid
+        store.update_incident(iid, last_motion_at=store.now(), ended_at=store.now())
+        frames_task = asyncio.create_task(capture_frames(c, count=int(cfg["analysis"]["images"])))
+        clip_task = asyncio.create_task(record_clip(c, int(cfg["clip_seconds"])))
+        frames = await frames_task
+        for f in frames:
+            store.add_media(iid, "snapshot", f)
+        await ha.refresh_states()
+        ctx = presence_context(cfg)
+        inc = store.incident(iid)
+        if not reuse or (inc and inc["analysis_state"] in ("none", "failed", "unavailable")):
+            if should_analyse(cfg, ctx):
+                await analyse(iid)
+            if not reuse:
+                await notify(iid, ctx)
+        clip = await clip_task
+        if clip:
+            store.add_media(iid, "clip", clip, duration=int(cfg["clip_seconds"]))
+        store.update_incident(iid, ended_at=store.now())
+    except Exception:
+        log.exception("Motion handling failed for %s", c["id"])
+    finally:
+        st["busy"] = False
+
+
+async def manual_clip(c, seconds=30):
+    iid = store.create_incident(c["id"], category="manuel", summary="Enregistrement manuel", source="manual")
+    frames = await capture_frames(c, count=1)
+    for f in frames:
+        store.add_media(iid, "snapshot", f)
+    clip = await record_clip(c, seconds)
+    if clip:
+        store.add_media(iid, "clip", clip, duration=seconds)
+    store.update_incident(iid, ended_at=store.now())
+    return iid
+
+
+async def watch_motion():
+    for c in store.cameras():
+        ent = c["ha_map"].get("motion")
+        if not ent or not c["enabled"] or not store.configured(c):
+            continue
+        cur = ha.value(ent)
+        st = MOTION.setdefault(c["id"], {})
+        prev = st.get("state")
+        st["state"] = cur
+        if prev is not None and prev != "on" and cur == "on" and not is_masked(c):
+            asyncio.create_task(handle_motion(c))
+
+
+# ---------------------------------------------------------------- vie privée automatique
+def privacy_rule(cfg):
+    """Masque quand tous les occupants sont présents, sauf en veille de nuit (tous présents, téléphones en
+    charge, soleil couché, TV éteinte depuis N minutes) : la caméra surveille alors pendant le sommeil."""
+    p = cfg["privacy"]
+    ctx = presence_context(cfg)
+    if not ctx["people_known"]:
+        return None
+    night_watch = False
+    if p["night_watch"] and ctx["all_home"]:
+        phones = [e for e in p["phones"] if ha.valid_entity(e)]
+        charging = bool(phones) and all(str(ha.value(e, "")).lower() in ("on", "charging", "true", "en charge", "full")
+                                        for e in phones)
+        sun_down = ha.value("sun.sun") == "below_horizon"
+        tv = cfg["tv"]["media_player"]
+        tv_off = True
+        if tv and ha.state(tv):
+            s = ha.state(tv)
+            changed = datetime.fromisoformat(s["last_changed"].replace("Z", "+00:00"))
+            tv_off = s["state"] in ("off", "unavailable", "standby") and \
+                (datetime.now(timezone.utc) - changed).total_seconds() >= 60 * int(p["tv_off_minutes"])
+        night_watch = charging and sun_down and tv_off
+    return ctx["all_home"] and not night_watch
+
+
+async def set_privacy(c, masked):
+    ent = c["ha_map"].get("privacy")
+    if ent and ha.valid_entity(ent, {"switch", "input_boolean"}):
+        await ha.call(ent.split(".", 1)[0], "turn_on" if masked else "turn_off", {"entity_id": ent})
+    else:
+        store.update_camera(c["id"], {"privacy_local": int(masked)})
+    if masked:
+        await stop_live(c["id"])
+    store.event("privacy", ("Vie privée activée" if masked else "Vie privée levée") + f" : {c['name']}", c["id"])
+
+
+async def apply_privacy():
+    cfg = store.settings()
+    if not cfg["privacy"]["auto"]:
+        return
+    want = privacy_rule(cfg)
+    if want is None:
+        return
+    for c in store.cameras():
+        if c["id"] not in cfg["privacy"]["cameras"]:
+            continue
+        if c["id"] in PRIVACY_OVERRIDE:
+            if PRIVACY_OVERRIDE[c["id"]] == want:
+                continue  # l'utilisateur a levé le masque, on attend un changement de situation
+            PRIVACY_OVERRIDE.pop(c["id"], None)
+        if is_masked(c) != want:
+            try:
+                await set_privacy(c, want)
+            except ha.HAError as exc:
+                log.warning("Vie privée %s : %s", c["id"], exc)
+
+
+async def reveal(c):
+    """« Afficher l'image » : lève le masque jusqu'au prochain changement de situation."""
+    cfg = store.settings()
+    if cfg["privacy"]["auto"]:
+        PRIVACY_OVERRIDE[c["id"]] = privacy_rule(cfg)
+    await set_privacy(c, False)
+
+
+# ---------------------------------------------------------------- TV
+async def show_on_tv():
+    cfg = store.settings()["tv"]
+    mp, remote, command = cfg["media_player"], cfg["remote"], cfg["command"]
+    if not (ha.valid_entity(remote, {"remote"}) and command):
+        raise ha.HAError("Configurez la télécommande et la commande d'entrée dans les réglages TV.")
+    await ha.refresh_states(0)
+    if mp and ha.value(mp) in ("off", "standby", None):
+        await ha.call("media_player", "turn_on", {"entity_id": mp})
+        await asyncio.sleep(4)
+    for attempt in range(2):
+        await ha.call("remote", "send_command", {"entity_id": remote, "command": command})
+        await asyncio.sleep(3)
+        await ha.refresh_states(0)
+        source = str((ha.state(mp) or {}).get("attributes", {}).get("source", "")) if mp else ""
+        if not mp or not cfg["source_match"] or cfg["source_match"].lower() in source.lower():
+            return {"ok": True, "attempts": attempt + 1, "source": source}
+    return {"ok": False, "attempts": 2, "source": source}
+
+
+# ---------------------------------------------------------------- boucles de fond
+async def fast_loop():
+    """Toutes les 2 s : états HA, mouvements."""
+    while True:
+        try:
+            if ha.available():
+                await ha.refresh_states(1.5)
+                await watch_motion()
+        except Exception:
+            log.exception("fast loop")
+        await asyncio.sleep(2)
+
+
+async def slow_loop():
+    """Toutes les 15 s : vie privée, flux inactifs, enregistrement, rétention."""
+    tick = 0
+    while True:
+        try:
+            if ha.available():
+                await apply_privacy()
+            await reap_live()
+            await reconcile_recordings()
+            if tick % 20 == 0:  # ~5 min
+                cfg = store.settings()
+                cutoff = time.time() - int(cfg["retention_days"]) * 86400
+                for f in store.RECORDINGS.rglob("*.mp4"):
+                    if f.stat().st_mtime < cutoff:
+                        f.unlink(missing_ok=True)
+                store.purge_incidents(int(cfg["incident_retention_days"]))
+                for f in (store.HA_MEDIA / "notifications").glob("*.jpg") if (store.HA_MEDIA / "notifications").exists() else []:
+                    if f.stat().st_mtime < time.time() - 7 * 86400:
+                        f.unlink(missing_ok=True)
+            for key, proc in list(PROCESSES.items()):
+                if proc.returncode is not None:
+                    PROCESSES.pop(key, None)
+                    if key.startswith("record:"):
+                        store.event("recording_stopped", "Le processus d'enregistrement s'est arrêté", key.split(":", 1)[1])
+        except Exception:
+            log.exception("slow loop")
+        tick += 1
+        await asyncio.sleep(15)
+
+
+async def shutdown():
+    for key in list(PROCESSES):
+        await stop_process(key)
+
+
+def disk():
+    u = shutil.disk_usage(store.DATA)
+    return {"total": u.total, "used": u.used, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0}
+
+
+def local_tz():
+    return datetime.now().astimezone().tzinfo
+
+
+def recording_start(path: Path):
+    try:
+        return datetime.strptime(path.stem, "%Y-%m-%d_%H-%M-%S").replace(tzinfo=local_tz())
+    except ValueError:
+        return None
+

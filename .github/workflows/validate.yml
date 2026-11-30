@@ -13,8 +13,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Python syntax
-        run: python -m py_compile sentinel-vms/app/main.py
+        run: python -m py_compile sentinel-vms/app/*.py
       - name: JavaScript syntax
-        run: node --check sentinel-vms/app/assets/app.js
+        run: |
+          node --check sentinel-vms/app/assets/app.js
+          node --check sentinel-vms/app/lovelace/sentinel-vms-card.js
       - name: Validate required app files
         run: test -s sentinel-vms/config.yaml && test -s sentinel-vms/Dockerfile && test -s sentinel-vms/app/index.html

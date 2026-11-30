@@ -1,5 +1,17 @@
 # Journal des modifications
 
+## 0.4.0
+- Direct premium : mosaïque Auto / HD / SD, HLS fMP4 sans transcodage (H.265 étiqueté hvc1, repli SD), une session HD par caméra, arrêt des flux inactifs, préchauffage SD.
+- Pilotage Imou via Home Assistant : PTZ, mode « Viser », positions enregistrées, interrupteurs Imou, vision nocturne, vie privée ; détection automatique des entités par préfixe.
+- Zoom numérique (molette, pincement, double-tap, déplacement), pastille et contour de mouvement, capture, clip manuel 30 s, relecture à l'instant, plein écran, raccourcis clavier.
+- Détections : incidents regroupés, 3 images et un clip pris sur le flux SD local, analyse IA structurée via ai_task (moteurs de secours, contexte présence / nuit / alarme / décor), notifications avec image.
+- Événements : filtres, visionneuse image / clip, réanalyse, téléchargement, suppression unitaire et suppression des clips du jour (double appui).
+- Relecture sur frise 24 h avec marqueurs d'événements et navigation clavier.
+- Maintenance : état, carte SD avec alerte, codec HD / SD, synchronisation de l'heure, redémarrage, stockage du serveur, journal technique.
+- Affichage de l'enregistreur sur la TV (entrée HDMI vérifiée), raccourcis Home Assistant, vie privée automatique facultative avec veille de nuit, mode invités.
+- Carte Lovelace premium `custom:sentinel-vms-card`, installée dans /config/www/sentinel.
+- Code séparé en modules (store, ha, engine, main) ; migration automatique des données 0.3.x.
+
 ## 0.3.2
 - Affichage des captures JPEG dans le journal des événements.
 - Association des médias aux événements dans SQLite.

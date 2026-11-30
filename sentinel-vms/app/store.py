@@ -1,0 +1,365 @@
+"""Stockage SQLite de SENTINEL : caméras, incidents, médias, réglages et journal technique."""
+import copy
+import json
+import logging
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DATA = Path(os.getenv("SENTINEL_DATA", "/data"))
+LIVE = DATA / "live"
+RECORDINGS = DATA / "recordings"
+EVENT_MEDIA = DATA / "events"
+DB = DATA / "sentinel.db"
+# Dossier partagé avec Home Assistant (map: media) : pièces jointes de l'analyse IA et images des notifications.
+HA_MEDIA = Path(os.getenv("SENTINEL_HA_MEDIA", "/media")) / "sentinel"
+
+log = logging.getLogger("sentinel.store")
+
+MAIN_PATH = "/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif"
+SUB_PATH = "/cam/realmonitor?channel=1&subtype=1&unicast=true&proto=Onvif"
+
+DEFAULT_CAMERAS = [
+    ("rex3d", "IMOU Rex 3D", "Intérieur"),
+    ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
+]
+
+# Correspondance caméra → entités Home Assistant (intégration Imou). Toutes les clés sont facultatives.
+DEFAULT_HA = {
+    "prefix": "",          # préfixe des entités Imou, ex. « salon_rex_3d »
+    "motion": "",          # binary_sensor de mouvement / détection humaine
+    "privacy": "",         # switch du mode vie privée (on = image masquée)
+    "ptz": {"up": "", "down": "", "left": "", "right": ""},
+    "presets": "",         # select des positions enregistrées
+    "night_vision": "",    # select de la vision nocturne
+    "storage": "",         # sensor du remplissage de la carte SD (%)
+    "status": "",          # sensor d'état de la caméra
+    "reboot": "",          # button de redémarrage
+    "time_sync": "",       # button de synchronisation de l'heure
+    "switches": [],        # switches supplémentaires (détections, sirène, projecteur, WDR…)
+}
+
+DEFAULT_SETTINGS = {
+    "retention_days": 7,           # archives continues
+    "incident_retention_days": 30, # détections, clips et analyses
+    "incident_gap_seconds": 90,    # deux mouvements plus proches sont regroupés
+    "clip_seconds": 20,
+    "sd_alert_percent": 85,
+    "analysis": {
+        "mode": "absence_or_night",  # always | absence_or_night | off
+        "engines": ["ai_task.claude_ai_task", "ai_task.google_ai_task"],
+        "images": 3,
+    },
+    "presence": {"people": [], "guest_entity": "", "alarm_entity": ""},
+    "notify": {"services": [], "mode": "absence_night_alert"},  # always | absence_night_alert | off
+    "tv": {"media_player": "", "remote": "", "command": "TV_INPUT_HDMI_3", "source_match": "HDMI 3"},
+    "shortcuts": [],
+    "privacy": {
+        "auto": False,
+        "cameras": [],
+        "night_watch": True,
+        "phones": [],
+        "tv_off_minutes": 15,
+    },
+}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def db():
+    con = sqlite3.connect(DB, timeout=15)
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def _columns(con, table):
+    return {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def init():
+    for folder in (DATA, LIVE, RECORDINGS, EVENT_MEDIA):
+        folder.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(DATA, 0o700)
+    except OSError:
+        pass
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS cameras(
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT DEFAULT '',
+            ip TEXT DEFAULT '', port INTEGER DEFAULT 554, username TEXT DEFAULT '',
+            password TEXT DEFAULT '', rtsp_path TEXT DEFAULT '/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif',
+            enabled INTEGER DEFAULT 0, auto_record INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT)""")
+        cols = _columns(con, "cameras")
+        for name, ddl in (
+            ("sub_path", f"TEXT DEFAULT '{SUB_PATH}'"),
+            ("codec", "TEXT DEFAULT ''"),
+            ("sub_codec", "TEXT DEFAULT ''"),
+            ("ha", "TEXT DEFAULT '{}'"),
+            ("color", "TEXT DEFAULT ''"),
+            ("decor", "TEXT DEFAULT ''"),
+            ("preload_sd", "INTEGER DEFAULT 0"),
+            ("privacy_local", "INTEGER DEFAULT 0"),
+            ("sort", "INTEGER DEFAULT 0"),
+        ):
+            if name not in cols:
+                con.execute(f"ALTER TABLE cameras ADD COLUMN {name} {ddl}")
+        con.execute("""CREATE TABLE IF NOT EXISTS events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, kind TEXT NOT NULL,
+            message TEXT NOT NULL, created_at TEXT NOT NULL)""")
+        con.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.execute("""CREATE TABLE IF NOT EXISTS event_media(event_id INTEGER PRIMARY KEY, snapshot TEXT,
+            clip TEXT, category TEXT, analysis TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS incidents(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT NOT NULL, started_at TEXT NOT NULL,
+            ended_at TEXT, last_motion_at TEXT, category TEXT DEFAULT 'mouvement', level TEXT DEFAULT 'info',
+            summary TEXT DEFAULT '', analysis TEXT DEFAULT '', engine TEXT DEFAULT '', source TEXT DEFAULT 'motion',
+            analysis_state TEXT DEFAULT 'none')""")
+        con.execute("CREATE INDEX IF NOT EXISTS incidents_cam_start ON incidents(camera_id, started_at)")
+        con.execute("""CREATE TABLE IF NOT EXISTS incident_media(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER NOT NULL, kind TEXT NOT NULL,
+            file TEXT NOT NULL, created_at TEXT NOT NULL, duration REAL DEFAULT 0)""")
+        con.execute("CREATE INDEX IF NOT EXISTS media_incident ON incident_media(incident_id)")
+        for i, (cid, name, location) in enumerate(DEFAULT_CAMERAS):
+            con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at,sort) VALUES(?,?,?,?,?,?)",
+                        (cid, name, location, now(), now(), i))
+        con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('retention_days','7')")
+        _migrate_legacy_event_media(con)
+    _migrate_legacy_json()
+    if DB.exists():
+        os.chmod(DB, 0o600)
+
+
+def _migrate_legacy_event_media(con):
+    """Les captures de la 0.3.x deviennent des incidents de catégorie « capture »."""
+    if con.execute("SELECT value FROM settings WHERE key='migrated_event_media'").fetchone():
+        return
+    rows = con.execute("""SELECT e.id,e.camera_id,e.created_at,m.snapshot,m.clip FROM events e
+        JOIN event_media m ON m.event_id=e.id""").fetchall()
+    for r in rows:
+        if not r["camera_id"]:
+            continue
+        cur = con.execute("""INSERT INTO incidents(camera_id,started_at,ended_at,category,level,summary,source)
+            VALUES(?,?,?,?,?,?,?)""", (r["camera_id"], r["created_at"], r["created_at"], "capture", "info",
+                                       "Capture manuelle", "manual"))
+        for kind, f in (("snapshot", r["snapshot"]), ("clip", r["clip"])):
+            if f:
+                con.execute("INSERT INTO incident_media(incident_id,kind,file,created_at) VALUES(?,?,?,?)",
+                            (cur.lastrowid, kind, Path(f).name, r["created_at"]))
+        con.execute("DELETE FROM event_media WHERE event_id=?", (r["id"],))
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('migrated_event_media','1')")
+
+
+def _migrate_legacy_json():
+    legacy = DATA / "sentinel.json"
+    if not legacy.exists():
+        return
+    try:
+        old = json.loads(legacy.read_text())
+        with db() as con:
+            for cam in old.get("cameras", []):
+                if cam.get("id") in {x[0] for x in DEFAULT_CAMERAS}:
+                    con.execute("""UPDATE cameras SET name=?,location=?,ip=?,username=?,password=?,enabled=?,updated_at=?
+                        WHERE id=?""", (cam.get("name", ""), cam.get("location", ""), cam.get("ip", ""),
+                                        cam.get("username", ""), cam.get("password", ""),
+                                        int(bool(cam.get("enabled"))), now(), cam["id"]))
+    except Exception:
+        log.warning("Legacy settings migration skipped")
+    else:
+        legacy.rename(DATA / "sentinel.json.migrated")
+
+
+# ---------- journal technique ----------
+def event(kind, message, camera_id=None):
+    with db() as con:
+        con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
+                    (camera_id, kind, message, now()))
+        con.execute("DELETE FROM events WHERE id < (SELECT MAX(id) - 2000 FROM events)")
+
+
+# ---------- caméras ----------
+def _merge(base, extra):
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def camera_ha(c):
+    try:
+        raw = json.loads(c.get("ha") or "{}")
+    except (TypeError, ValueError):
+        raw = {}
+    return _merge(DEFAULT_HA, raw)
+
+
+def cameras():
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM cameras ORDER BY sort, rowid")]
+    for r in rows:
+        r["ha_map"] = camera_ha(r)
+    return rows
+
+
+def camera(camera_id):
+    return next((c for c in cameras() if c["id"] == camera_id), None)
+
+
+def configured(c):
+    return bool(c.get("ip") and c.get("username") and c.get("password"))
+
+
+def update_camera(camera_id, fields):
+    allowed = {"name", "location", "ip", "port", "username", "password", "rtsp_path", "sub_path", "enabled",
+               "auto_record", "ha", "color", "decor", "preload_sd", "codec", "sub_codec", "privacy_local", "sort"}
+    fields = {k: v for k, v in fields.items() if k in allowed}
+    if not fields:
+        return
+    fields["updated_at"] = now()
+    sets = ",".join(f"{k}=?" for k in fields)
+    with db() as con:
+        con.execute(f"UPDATE cameras SET {sets} WHERE id=?", (*fields.values(), camera_id))
+    os.chmod(DB, 0o600)
+
+
+def add_camera(camera_id, name):
+    with db() as con:
+        n = con.execute("SELECT COUNT(*) FROM cameras").fetchone()[0]
+        con.execute("INSERT INTO cameras(id,name,created_at,updated_at,sort) VALUES(?,?,?,?,?)",
+                    (camera_id, name, now(), now(), n))
+
+
+def delete_camera(camera_id):
+    with db() as con:
+        con.execute("DELETE FROM cameras WHERE id=?", (camera_id,))
+
+
+# ---------- réglages ----------
+def settings():
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key='config'").fetchone()
+        legacy = con.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
+    try:
+        cfg = json.loads(row["value"]) if row else {}
+    except ValueError:
+        cfg = {}
+    if not row and legacy:
+        cfg["retention_days"] = int(legacy["value"])
+    return _merge(DEFAULT_SETTINGS, cfg)
+
+
+def save_settings(cfg):
+    merged = _merge(DEFAULT_SETTINGS, cfg)
+    with db() as con:
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('config',?)", (json.dumps(merged),))
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('retention_days',?)",
+                    (str(merged["retention_days"]),))
+    return merged
+
+
+# ---------- incidents ----------
+def incident_dict(row, media):
+    d = dict(row)
+    try:
+        d["analysis"] = json.loads(d.get("analysis") or "{}") if d.get("analysis") else None
+    except ValueError:
+        d["analysis"] = None
+    d["media"] = [dict(m) for m in media]
+    return d
+
+
+def incidents(camera_id="", category="", level="", day_start=None, day_end=None, limit=200, ids=None):
+    q, args = "SELECT * FROM incidents WHERE 1=1", []
+    if camera_id:
+        q += " AND camera_id=?"; args.append(camera_id)
+    if category:
+        q += " AND category=?"; args.append(category)
+    if level:
+        q += " AND level=?"; args.append(level)
+    if day_start:
+        q += " AND started_at>=?"; args.append(day_start)
+    if day_end:
+        q += " AND started_at<?"; args.append(day_end)
+    if ids is not None:
+        if not ids:
+            return []
+        q += f" AND id IN ({','.join('?' * len(ids))})"; args.extend(ids)
+    q += " ORDER BY started_at DESC LIMIT ?"
+    args.append(max(1, min(int(limit), 2000)))
+    with db() as con:
+        rows = con.execute(q, args).fetchall()
+        out = []
+        for r in rows:
+            media = con.execute("SELECT * FROM incident_media WHERE incident_id=? ORDER BY id", (r["id"],)).fetchall()
+            out.append(incident_dict(r, media))
+    return out
+
+
+def incident(incident_id):
+    res = incidents(ids=[int(incident_id)], limit=1)
+    return res[0] if res else None
+
+
+def create_incident(camera_id, category="mouvement", level="info", summary="", source="motion", at=None):
+    at = at or now()
+    with db() as con:
+        cur = con.execute("""INSERT INTO incidents(camera_id,started_at,ended_at,last_motion_at,category,level,summary,source)
+            VALUES(?,?,?,?,?,?,?,?)""", (camera_id, at, at, at, category, level, summary, source))
+        return cur.lastrowid
+
+
+def update_incident(incident_id, **fields):
+    if "analysis" in fields and not isinstance(fields["analysis"], str):
+        fields["analysis"] = json.dumps(fields["analysis"], ensure_ascii=False)
+    sets = ",".join(f"{k}=?" for k in fields)
+    with db() as con:
+        con.execute(f"UPDATE incidents SET {sets} WHERE id=?", (*fields.values(), incident_id))
+
+
+def add_media(incident_id, kind, file, duration=0):
+    with db() as con:
+        con.execute("INSERT INTO incident_media(incident_id,kind,file,created_at,duration) VALUES(?,?,?,?,?)",
+                    (incident_id, kind, Path(file).name, now(), duration))
+
+
+def _unlink_media(name):
+    target = (EVENT_MEDIA / Path(name).name).resolve()
+    if target.parent == EVENT_MEDIA.resolve():
+        target.unlink(missing_ok=True)
+        return 1
+    return 0
+
+
+def delete_incidents(ids):
+    removed = 0
+    with db() as con:
+        for iid in ids:
+            for m in con.execute("SELECT file FROM incident_media WHERE incident_id=?", (iid,)).fetchall():
+                removed += _unlink_media(m["file"])
+            con.execute("DELETE FROM incident_media WHERE incident_id=?", (iid,))
+            con.execute("DELETE FROM incidents WHERE id=?", (iid,))
+    return removed
+
+
+def purge_incidents(days):
+    cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - days * 86400, timezone.utc)
+    with db() as con:
+        ids = [r["id"] for r in con.execute("SELECT id FROM incidents WHERE started_at<?",
+                                             (cutoff.isoformat(timespec="seconds"),))]
+    if ids:
+        delete_incidents(ids)
+    return len(ids)
