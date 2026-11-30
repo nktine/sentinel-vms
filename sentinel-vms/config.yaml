@@ -1,5 +1,5 @@
 name: "SENTINEL VMS"
-version: "0.2.0"
+version: "0.2.1"
 slug: "sentinel_vms"
 description: "Vidéosurveillance légère avec direct RTSP et enregistrement local"
 url: "https://github.com/nktine/sentinel-vms"
