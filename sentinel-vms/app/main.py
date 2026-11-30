@@ -407,6 +407,7 @@ async def camera_snapshot(camera_id: str):
         cur = con.execute("INSERT INTO events(camera_id,kind,message,created_at) VALUES(?,?,?,?)",
                           (camera_id, "snapshot", f"Capture : {c['name']}", now()))
         event_id = cur.lastrowid
+        con.execute("INSERT INTO event_media(event_id,snapshot,category,analysis) VALUES(?,?,?,?)",(event_id,filename,"manual",""))
     return {"ok": True, "event_id": event_id, "image": f"media/events/{filename}"}
 
 @app.delete("/api/recordings/{camera_id}/{filename}")
