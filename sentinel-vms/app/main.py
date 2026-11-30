@@ -326,8 +326,24 @@ def recordings(camera_id: str = ""):
 @app.get("/api/events")
 def events(limit: int = 100):
     with db() as con:
-        return [dict(r) for r in con.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",(min(max(limit,1),500),))]
+        return [dict(r) for r in con.execute("""SELECT e.*,m.snapshot,m.clip,m.category,m.analysis FROM events e LEFT JOIN event_media m ON m.event_id=e.id ORDER BY e.id DESC LIMIT ?""",(min(max(limit,1),500),))]
 
+@app.delete("/api/events/{event_id}")
+def delete_event(event_id: int, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    with db() as con:
+        row=con.execute("SELECT snapshot,clip FROM event_media WHERE event_id=?",(event_id,)).fetchone()
+        if not con.execute("SELECT 1 FROM events WHERE id=?",(event_id,)).fetchone():
+            raise HTTPException(404, "Evenement introuvable")
+        if row:
+            for field in ("snapshot","clip"):
+                if row[field]:
+                    target=(EVENT_MEDIA/Path(row[field]).name).resolve()
+                    if target.parent == EVENT_MEDIA.resolve(): target.unlink(missing_ok=True)
+        con.execute("DELETE FROM event_media WHERE event_id=?",(event_id,))
+        con.execute("DELETE FROM events WHERE id=?",(event_id,))
+    return {"ok":True,"deleted":event_id}
 @app.get("/api/settings")
 def settings():
     with db() as con:
