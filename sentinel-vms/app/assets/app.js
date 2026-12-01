@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.9.2 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.9.3 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -171,7 +171,7 @@ function renderLive() {
   const box = $("#mosaic");
   for (const [id, t] of S.tiles) if (!cams.find((c) => c.id === id)) { destroyTile(t); S.tiles.delete(id); }
   box.className = "mosaic" + (single ? " single" : "");
-  if (!cams.length) { box.innerHTML = '<div class="empty">Aucune caméra. Ajoutez-en une dans Réglages.</div>'; renderDock(); return; }
+  if (!cams.length) { box.innerHTML = `<div class="empty"><b style="color:var(--text);font-size:15px">Aucune caméra pour l'instant</b><br><span>Ajoutez vos caméras (Imou, Reolink ou toute caméra RTSP) : SENTINEL reprend ce qui existe déjà dans Home Assistant.</span><br><br>${S.guest ? "" : '<button class="btn primary" data-goto-settings>Ajouter une caméra</button>'}</div>`; renderDock(); return; }
   [...box.children].forEach((ch) => { if (!ch.classList.contains("tile")) ch.remove(); });
   cams.forEach((c) => { let t = S.tiles.get(c.id); if (!t) { t = buildTile(c); S.tiles.set(c.id, t); } box.appendChild(t.el); t.single = single; syncTile(t, c); });
   $$("#layoutSeg button").forEach((b) => b.classList.toggle("on", (b.dataset.layout === "solo") === !!S.solo));

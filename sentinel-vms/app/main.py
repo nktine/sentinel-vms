@@ -25,7 +25,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -245,8 +245,8 @@ class NotifyCfg(BaseModel):
 class TVCfg(BaseModel):
     media_player: str = ""
     remote: str = ""
-    command: str = Field(default="TV_INPUT_HDMI_3", max_length=80)
-    source_match: str = Field(default="HDMI 3", max_length=40)
+    command: str = Field(default="", max_length=80)
+    source_match: str = Field(default="", max_length=40)
 
     @field_validator("media_player", "remote")
     @classmethod

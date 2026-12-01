@@ -1,5 +1,5 @@
 name: "SENTINEL VMS"
-version: "0.9.2"
+version: "0.9.3"
 slug: "sentinel_vms"
 description: "VMS autonome résidentiel avec vidéo locale, stockage et interface web"
 url: "https://github.com/nktine/sentinel-vms"

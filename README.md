@@ -7,7 +7,7 @@
 **La vidéosurveillance professionnelle, intégrée à Home Assistant.**
 Direct instantané, relecture à la seconde, détections analysées par IA, coffre-fort vidéo, sur PC, tablette et téléphone.
 
-[![Version](https://img.shields.io/badge/version-0.9.2-5ff0ff?style=flat-square&labelColor=0b1424)](sentinel-vms/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.3-5ff0ff?style=flat-square&labelColor=0b1424)](sentinel-vms/CHANGELOG.md)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-application-3d7bff?style=flat-square&logo=homeassistant&logoColor=white&labelColor=0b1424)](https://www.home-assistant.io/)
 [![Architectures](https://img.shields.io/badge/arch-aarch64%20%7C%20amd64-34d399?style=flat-square&labelColor=0b1424)](sentinel-vms/config.yaml)
 [![Langue](https://img.shields.io/badge/interface-fran%C3%A7ais-a78bfa?style=flat-square&labelColor=0b1424)](#)
@@ -183,7 +183,7 @@ Ils sont remplis automatiquement lors de l'association.
 Au démarrage, SENTINEL installe sa carte dans `/config/www/sentinel/`.
 
 1. **Paramètres → Tableaux de bord → ⋮ → Ressources → Ajouter une ressource**
-   URL `/local/sentinel/sentinel-vms-card.js?v=0.9.2`, type **Module JavaScript**.
+   URL `/local/sentinel/sentinel-vms-card.js?v=0.9.3`, type **Module JavaScript**.
 2. Sur un tableau de bord : **Modifier → Ajouter une carte → SENTINEL VMS**. Tout se règle visuellement :
    - **Carte** : direct, dernières détections, raccourcis ; un toucher ouvre la caméra en HD avec ses commandes ;
    - **Application complète** : SENTINEL entier dans le tableau de bord (idéal sur une tablette murale).

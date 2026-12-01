@@ -5,7 +5,7 @@
  *   height: 100vh             # mode app : hauteur (défaut : toute la hauteur disponible)
  *   title: Caméras            # facultatif
  *   addon: sentinel_vms       # fin du slug de l'application (par défaut sentinel_vms)
- *   cameras: [rex3d, cruiser2]# facultatif : caméras affichées et ordre
+ *   cameras: [entree, jardin] # facultatif : caméras affichées et ordre
  *   quality: sd               # sd (léger, par défaut) | hd
  *   show_events: true         # dernières détections avec analyse IA
  *   show_shortcuts: true      # raccourcis définis dans SENTINEL

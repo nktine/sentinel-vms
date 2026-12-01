@@ -34,14 +34,12 @@ def is_reolink(c):
     path = f"{c.get('rtsp_path') or ''} {c.get('sub_path') or ''}".lower()
     return "preview_" in path or (c.get("ha_map") or {}).get("brand") == "reolink"
 
-DEFAULT_CAMERAS = [
-    ("rex3d", "IMOU Rex 3D", "Intérieur"),
-    ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
-]
+DEFAULT_CAMERAS = []  # aucune caméra imposée : chacun ajoute les siennes (Réglages → Caméras)
+LEGACY_CAMERA_IDS = {"rex3d", "cruiser2"}  # identifiants des toutes premières versions (migration)
 
 # Correspondance caméra → entités Home Assistant (intégration Imou). Toutes les clés sont facultatives.
 DEFAULT_HA = {
-    "prefix": "",          # préfixe des entités, ex. « salon_rex_3d » ou « salon_cam_salon »
+    "prefix": "",          # préfixe des entités de la caméra dans Home Assistant, ex. « camera_entree »
     "brand": "",           # imou | reolink
     "motion": "",          # binary_sensor de mouvement / détection humaine
     "privacy": "",         # switch du mode vie privée (on = image masquée)
@@ -67,12 +65,12 @@ DEFAULT_SETTINGS = {
     "sd_alert_percent": 85,
     "analysis": {
         "mode": "absence_or_night",  # always | absence_or_night | off
-        "engines": ["ai_task.claude_ai_task", "ai_task.google_ai_task"],
+        "engines": [],               # choisis dans Réglages → Détection et IA (ou par « Tout configurer »)
         "images": 3,
     },
     "presence": {"people": [], "guest_entity": "", "alarm_entity": ""},
     "notify": {"services": [], "mode": "absence_night_alert"},  # always | absence_night_alert | off
-    "tv": {"media_player": "", "remote": "", "command": "TV_INPUT_HDMI_3", "source_match": "HDMI 3"},
+    "tv": {"media_player": "", "remote": "", "command": "", "source_match": ""},
     "shortcuts": [],
     # go2rtc de Home Assistant : direct instantané (WebRTC) et une seule connexion à chaque caméra
     "go2rtc": {"rtsp_base": "rtsp://homeassistant:8554/", "restream": True},
@@ -204,7 +202,7 @@ def _migrate_legacy_json():
         old = json.loads(legacy.read_text())
         with db() as con:
             for cam in old.get("cameras", []):
-                if cam.get("id") in {x[0] for x in DEFAULT_CAMERAS}:
+                if cam.get("id") in LEGACY_CAMERA_IDS:
                     con.execute("""UPDATE cameras SET name=?,location=?,ip=?,username=?,password=?,enabled=?,updated_at=?
                         WHERE id=?""", (cam.get("name", ""), cam.get("location", ""), cam.get("ip", ""),
                                         cam.get("username", ""), cam.get("password", ""),
