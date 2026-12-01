@@ -20,6 +20,15 @@ log = logging.getLogger("sentinel.store")
 
 MAIN_PATH = "/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif"
 SUB_PATH = "/cam/realmonitor?channel=1&subtype=1&unicast=true&proto=Onvif"
+# Reolink : flux principal et secondaire en H.264 (RTSP à activer dans l'appli Reolink si besoin)
+REOLINK_MAIN_PATH = "/h264Preview_01_main"
+REOLINK_SUB_PATH = "/h264Preview_01_sub"
+
+
+def is_reolink(c):
+    """Caméra Reolink : reconnue à ses chemins RTSP ou à son association Home Assistant."""
+    path = f"{c.get('rtsp_path') or ''} {c.get('sub_path') or ''}".lower()
+    return "preview_" in path or (c.get("ha_map") or {}).get("brand") == "reolink"
 
 DEFAULT_CAMERAS = [
     ("rex3d", "IMOU Rex 3D", "Intérieur"),
@@ -28,7 +37,8 @@ DEFAULT_CAMERAS = [
 
 # Correspondance caméra → entités Home Assistant (intégration Imou). Toutes les clés sont facultatives.
 DEFAULT_HA = {
-    "prefix": "",          # préfixe des entités Imou, ex. « salon_rex_3d »
+    "prefix": "",          # préfixe des entités, ex. « salon_rex_3d » ou « salon_cam_salon »
+    "brand": "",           # imou | reolink
     "motion": "",          # binary_sensor de mouvement / détection humaine
     "privacy": "",         # switch du mode vie privée (on = image masquée)
     "ptz": {"up": "", "down": "", "left": "", "right": ""},
@@ -39,6 +49,8 @@ DEFAULT_HA = {
     "reboot": "",          # button de redémarrage
     "time_sync": "",       # button de synchronisation de l'heure
     "siren": "",           # siren manuelle de la caméra
+    "ptz_stop": "",        # button d'arrêt PTZ (Reolink : les flèches tournent jusqu'à l'arrêt)
+    "guard": "",           # button « aller au point de garde » (Reolink)
     "switches": [],        # switches supplémentaires (détections, sirène, projecteur, WDR…)
 }
 
@@ -229,7 +241,11 @@ def camera(camera_id):
 
 
 def configured(c):
-    return bool(c.get("ip") and c.get("username") and c.get("password"))
+    """Caméra joignable : identifiants RTSP complets, ou flux go2rtc de Home Assistant (le mot de passe reste
+    alors uniquement dans go2rtc.yaml)."""
+    if c.get("ip") and c.get("username") and c.get("password"):
+        return True
+    return bool(c.get("go2rtc_hd") or c.get("go2rtc_sd"))
 
 
 def update_camera(camera_id, fields):

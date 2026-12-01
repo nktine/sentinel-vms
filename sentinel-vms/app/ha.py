@@ -1,6 +1,6 @@
 """Pont vers Home Assistant via l'API du Supervisor (homeassistant_api: true).
 
-Toutes les commandes Imou (PTZ, positions, réglages, vie privée, maintenance), l'analyse IA (ai_task),
+Toutes les commandes des caméras Imou et Reolink (PTZ, positions, réglages, vie privée, maintenance), l'analyse IA (ai_task),
 les notifications, la TV et les raccourcis passent par ici. Aucun identifiant n'est exposé au navigateur.
 """
 import asyncio
@@ -165,50 +165,75 @@ async def template(tpl, timeout=15):
     return await asyncio.to_thread(_do)
 
 
-# Motifs des entités des intégrations Imou (Imou Life, Imou cloud, Dahua locale « LC »).
+# Motifs des entités des intégrations Imou (Imou Life, Imou cloud, Dahua locale « LC ») et Reolink.
 ANCHORS = ("_ptz_haut", "_ptz_up", "_go_to_collection_point", "_mode_confidentialite", "_privacy", "_mode_vision_nocturne",
-           "_night_vision", "_redemarrer", "_restart_device", "_stockage_utilise")
+           "_night_vision", "_redemarrer", "_restart_device", "_stockage_utilise", "_arret_ptz", "_ptz_stop", "_mode_jour_nuit",
+           "_day_night")
 ROLES = {
     "privacy": ("switch", ("mode_confidentialite", "confidentialite", "privacy", "vie_privee", "mode_prive", "close_camera")),
-    "presets": ("select", ("collection_point", "preset")),
-    "night_vision": ("select", ("vision_nocturne", "night_vision", "nightvision")),
+    "presets": ("select", ("collection_point", "prereglage", "preset")),
+    "night_vision": ("select", ("vision_nocturne", "night_vision", "nightvision", "mode_jour_nuit", "day_night")),
     "storage": ("sensor", ("stockage_utilise", "storage_used", "sd_card", "stockage")),
     "status": ("sensor", ("_etat", "_status", "_state")),
     "reboot": ("button", ("redemarrer", "restart", "reboot")),
     "time_sync": ("button", ("date_and_time", "synchroniser", "sync_time")),
     "motion": ("binary_sensor", ("motion_alarm", "human", "personne", "motion", "mouvement")),
     "siren": ("siren", ("sirene", "siren")),
+    # Reolink : un appui sur une flèche lance le mouvement, « arrêt PTZ » l'interrompt
+    "ptz_stop": ("button", ("arret_ptz", "ptz_stop")),
+    "guard": ("button", ("aller_au_point_de_garde", "guard_go_to", "go_to_guard")),
 }
 PTZ = {"up": ("ptz_haut", "ptz_up"), "down": ("ptz_bas", "ptz_down"), "left": ("ptz_gauche", "ptz_left"), "right": ("ptz_droite", "ptz_right")}
 # Interrupteurs Imou utiles dans l'interface (dans cet ordre), les autres restent disponibles en mode avancé.
-USEFUL_SWITCHES = ("detection_de_personne", "human", "detection_de_mouvement", "motion_detect", "pet_detection", "animal",
+USEFUL_SWITCHES = ("suivi_automatique", "auto_track", "detection_de_personne", "human", "detection_de_mouvement", "motion_detect", "pet_detection", "animal",
                    "alarme_de_bruit_anormal", "abnormal", "alarm_linked_siren", "alarm_linked_white_light", "lumiere_blanche",
                    "white_light", "spotlight", "suivi_intelligent", "smart_track", "wide_dynamic_range", "wdr", "flip_image",
-                   "voyant", "indicator", "enregistrement_audio", "audio", "prompt_sound")
+                   "voyant", "indicator", "enregistrement_audio", "audio", "prompt_sound",
+                   # Reolink
+                   "lumieres_infrarouges", "infra_red", "point_de_garde", "guard_return",
+                   "enregistrer", "record", "sirene_lors_de", "siren_on_event")
+# Interrupteurs Reolink sans intérêt dans SENTINEL (notifications de l'appli Reolink, e-mail, FTP).
+HIDDEN_SWITCHES = ("e_mail", "email", "ftp", "notifications_push", "push_notif")
+
+
+def _anchor_prefix(anchor):
+    stem = anchor.split(".", 1)[1]
+    for a in ANCHORS:
+        if stem.endswith(a):
+            return stem[: -len(a)]
+    return ""
 
 
 async def imou_devices():
-    """Liste les appareils Imou vus par Home Assistant : [{id, name, keyword, entities}]."""
+    """Liste les caméras (Imou, Reolink) vues par Home Assistant : [{id, name, keyword, brand, entities}]."""
     anchors = sorted(e for e in _states if any(e.endswith(a) or (a + "_") in e for a in ANCHORS))
     if not anchors:
         return []
     tpl = ("{% set ns = namespace(out=[]) %}{% for e in " + json.dumps(anchors) + " %}{% set d = device_id(e) %}"
-           "{% if d %}{% set ns.out = ns.out + [[e, d, device_attr(d, 'name_by_user') or device_attr(d, 'name') or '', device_entities(d)]] %}"
+           "{% if d %}{% set ns.out = ns.out + [[e, d, device_attr(d, 'name_by_user') or device_attr(d, 'name') or '', device_entities(d),"
+           " device_attr(d, 'manufacturer') or '']] %}"
            "{% endif %}{% endfor %}{{ ns.out | tojson }}")
     try:
         rows = json.loads(await template(tpl))
     except (HAError, ValueError):
-        rows = [[e, e.split(".", 1)[1].split("_")[0], e.split(".", 1)[1].split("_")[0], []] for e in anchors]
+        rows = [[e, e.split(".", 1)[1].split("_")[0], e.split(".", 1)[1].split("_")[0], [], ""] for e in anchors]
     devices = {}
-    for anchor, dev, name, ents in rows:
-        d = devices.setdefault(dev, {"id": dev, "name": name or dev, "entities": set()})
-        d["entities"].update(ents or [anchor])
+    for row in rows:
+        anchor, dev, name, ents = row[:4]
+        maker = row[4] if len(row) > 4 else ""
+        d = devices.setdefault(dev, {"id": dev, "name": name or dev, "entities": set(), "anchors": [], "maker": maker})
+        # entités désactivées (sans état) ignorées : elles ne sont pas pilotables
+        d["entities"].update(e for e in (ents or [anchor]) if e in _states)
         d["entities"].add(anchor)
+        d["anchors"].append(anchor)
     out = []
     for d in devices.values():
         stems = [e.split(".", 1)[1] for e in d["entities"]]
-        keyword = os.path.commonprefix(stems).rstrip("_") or d["name"].lower().replace(" ", "_")
-        out.append({"id": d["id"], "name": d["name"], "keyword": keyword, "entities": sorted(d["entities"])})
+        prefixes = [p for p in (_anchor_prefix(a) for a in d["anchors"]) if p]
+        keyword = (max(set(prefixes), key=prefixes.count) if prefixes else "") \
+            or os.path.commonprefix(stems).rstrip("_") or d["name"].lower().replace(" ", "_")
+        brand = "reolink" if "reolink" in (d["maker"] or "").lower() or any("_arret_ptz" in e for e in d["entities"]) else "imou"
+        out.append({"id": d["id"], "name": d["name"], "keyword": keyword, "brand": brand, "entities": sorted(d["entities"])})
     return sorted(out, key=lambda x: x["name"].lower())
 
 
@@ -226,11 +251,15 @@ def mapping_for(device):
     ents = device["entities"]
     kw = device["keyword"]
     related = [e for e in _states if kw and kw in e.split(".", 1)[1]]
-    m = {"prefix": kw, "ptz": {k: _pick(ents, "button", w) for k, w in PTZ.items()}, "switches": []}
+    m = {"prefix": kw, "brand": device.get("brand", "imou"), "ptz": {k: _pick(ents, "button", w) for k, w in PTZ.items()},
+         "switches": []}
     for role, (domain, words) in ROLES.items():
         m[role] = _pick(ents, domain, words) or (_pick(related, domain, words) if role in ("motion", "time_sync", "siren") else "")
+    if any(w in (m.get("status") or "") for w in ("jour_nuit", "day_night")):
+        m["status"] = ""  # Reolink : « état jour/nuit » n'est pas l'état de la caméra
     used = {v for v in m.values() if isinstance(v, str)}
-    switches = [e for e in ents if e.startswith("switch.") and e not in used and value(e) not in (None, "unknown", "unavailable")]
+    switches = [e for e in ents if e.startswith("switch.") and e not in used and value(e) not in (None, "unknown", "unavailable")
+                and not any(h in e for h in HIDDEN_SWITCHES)]
     rank = lambda e: next((i for i, w in enumerate(USEFUL_SWITCHES) if w in e), 99)
     m["switches"] = sorted(switches, key=rank)
     return m

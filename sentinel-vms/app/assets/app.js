@@ -5,7 +5,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const PALETTE = ["#5ff0ff", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa"];
 const CAT = { personne: "Personne", animal: "Animal", vehicule: "Véhicule", livraison: "Livraison", mouvement: "Mouvement", capture: "Capture", manuel: "Manuel", autre: "Autre" };
 const LEVEL = { info: "Info", attention: "Attention", alerte: "Alerte" };
-const NV = { off: "Désactivée", on: "Activée", auto: "Auto", smart: "Intelligente", intelligent: "Intelligente", color: "Couleur", colorful: "Couleur", fullcolor: "Couleur", full_color: "Couleur", infrared: "Infrarouge", ir: "Infrarouge", black_white: "Noir & blanc" };
+const NV = { off: "Désactivée", on: "Activée", auto: "Auto", smart: "Intelligente", intelligent: "Intelligente", color: "Couleur", colorful: "Couleur", fullcolor: "Couleur", full_color: "Couleur", infrared: "Infrarouge", ir: "Infrarouge", black_white: "Noir & blanc", "black&white": "Noir & blanc" };
 const ICON = {
   cam: '<svg viewBox="0 0 24 24"><path d="M4 6h11a2 2 0 0 1 2 2v1.5l3.4-2.3a1 1 0 0 1 1.6.8v8a1 1 0 0 1-1.6.8L17 14.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg>',
   eyeoff: '<svg viewBox="0 0 24 24"><path d="M2.8 4.2 4.2 2.8l17 17-1.4 1.4-3.3-3.3A10.6 10.6 0 0 1 12 19C6.5 19 2.7 14.6 1.5 12a13 13 0 0 1 4.1-5L2.8 4.2zM12 5c5.5 0 9.3 4.4 10.5 7a13 13 0 0 1-3 4.1l-3.1-3.1A4.5 4.5 0 0 0 11 7.6L8.7 5.4C9.7 5.1 10.8 5 12 5z"/></svg>',
@@ -140,8 +140,17 @@ async function haSvc(domain, service, data, fallback) {
   catch (e) { toast(e.message || "Commande refusée"); return false; }
   toast("Commande indisponible"); return false;
 }
-async function ptz(id, dir, steps = 1) {
+let ptzStopT = null;
+/** Reolink : une flèche lance un mouvement continu jusqu'à « arrêt PTZ ». hold = arrêt envoyé au relâchement. */
+async function ptz(id, dir, steps = 1, hold = false) {
   const c = camById(id); const ent = c?.ha?.ptz?.[dir]; if (!ent) return;
+  const stop = c.ha.ptz_stop;
+  if (stop && haHass()) {
+    clearTimeout(ptzStopT); await haSvc("button", "press", { entity_id: ent });
+    if (!hold) await new Promise((z) => { ptzStopT = setTimeout(async () => { await haSvc("button", "press", { entity_id: stop }); z(); }, 400 * steps); });
+    return;
+  }
+  if (stop && hold) { try { await post(`api/cameras/${encodeURIComponent(id)}/ptz`, { direction: dir, steps: 6 }); } catch (e) { toast(e.message); } return; }
   if (haHass()) { for (let i = 0; i < steps; i++) { await haSvc("button", "press", { entity_id: ent }); if (i < steps - 1) await new Promise((z) => setTimeout(z, 450)); } return; }
   try { await post(`api/cameras/${encodeURIComponent(id)}/ptz`, { direction: dir, steps }); } catch (e) { toast(e.message); }
 }
@@ -365,7 +374,11 @@ async function aimAt(t, cx, cy) {
 }
 
 // ---------------------------------------------------------------- dock de contrôle (toujours visible)
+const GUARD = "Point de garde";
 const SW = [
+  [/suivi_automatique|auto_track/, "Suivi auto", "track", 1], [/lumieres_infrarouges|infra_red/, "Infrarouge la nuit", "bulb", 0],
+  [/auto_retour_au_point_de_garde|guard_return/, "Retour au point de garde", "track", 0], [/enregistrer_l_audio|record_audio/, "Audio", "sound", 0],
+  [/sirene_lors_de|siren_on_event/, "Sirène sur alerte", "siren", 0], [/_enregistrer$|_record$/, "Enregistrement carte SD", "motion", 0],
   [/lumiere_blanche|white_light$|spotlight/, "Lumière", "bulb", 1], [/detection_de_personne|human/, "Détection personne", "person", 1],
   [/suivi_intelligent|smart_track/, "Suivi auto", "track", 1], [/detection_de_mouvement|motion_detect/, "Détection mouvement", "motion", 1],
   [/alarm_linked_siren/, "Sirène sur alerte", "siren", 0], [/alarm_linked_white_light/, "Lumière sur alerte", "bulb", 0],
@@ -404,6 +417,7 @@ function renderDock(force) {
   const masked = isMasked(c); const guest = S.guest; const t = S.tiles.get(c.id);
   const ms = haState(c.ha?.motion); const moving = ms ? ms.state === "on" : c.motion?.on;
   const presets = ((haState(c.ha?.presets)?.attributes?.options) || S.controls[c.id]?.presets?.options || []).filter((o) => !/^select_|^none$/i.test(o));
+  if (c.ha?.guard) presets.unshift(GUARD);
   const nvE = c.ha?.night_vision; const nvS = haState(nvE) || (S.controls[c.id]?.night_vision ? { state: S.controls[c.id].night_vision.state, attributes: { options: S.controls[c.id].night_vision.options } } : null);
   const quick = [];
   if (c.ha?.privacy) quick.push({ ent: c.ha.privacy, label: "Confidentialité", icon: "privacy", on: masked, kind: "privacy" });
@@ -420,7 +434,7 @@ function renderDock(force) {
         <button class="j-mid ${t?.aim ? "on" : ""}" data-dk="aim" title="Viser : touchez un point de l'image (V)">${ICON.aim}</button></div>
         <div class="zcol"><button data-dk="zin" title="Zoom +">${ICON.zin}</button><button data-dk="zreset" title="Zoom 1×">1×</button><button data-dk="zout" title="Zoom −">${ICON.zout}</button></div></div>
         <div class="dk-hint">Maintenez une flèche pour un déplacement continu.</div></div>` : ""}
-    ${c.ptz && !masked ? `<div class="dk-sec"><h3>Positions</h3>${presets.length ? `<div class="pills">${presets.map((o) => `<button data-preset="${esc(o)}">${ICON.pin}${esc(o)}</button>`).join("")}</div>` : '<div class="dk-hint">Aucune position enregistrée. Créez-en dans l\'appli Imou (Paramètres → Point de collection) : elles apparaîtront ici.</div>'}</div>` : ""}
+    ${c.ptz && !masked ? `<div class="dk-sec"><h3>Positions</h3>${presets.length ? `<div class="pills">${presets.map((o) => `<button data-preset="${esc(o)}">${ICON.pin}${esc(o)}</button>`).join("")}</div>` : '<div class="dk-hint">Aucune position enregistrée. Créez-en dans l\'appli ${c.brand === "reolink" ? "Reolink (Réglages → PTZ → Préréglages)" : "Imou (Paramètres → Point de collection)"} : elles apparaîtront ici.</div>'}</div>` : ""}
     ${!guest && quick.length ? `<div class="dk-sec"><h3>Contrôles</h3><div class="qgrid">${quick.map((x) => `<button class="qt ${x.on ? "on" : ""} ${x.kind === "siren" ? "danger" : ""}" data-qt="${esc(x.ent)}" data-kind="${x.kind || ""}">${QI[x.icon] || QI.motion}<b>${esc(x.label)}</b><small>${x.kind === "privacy" ? (x.on ? "Activée" : "Désactivée") : x.on ? "Activé" : "Désactivé"}</small></button>`).join("")}</div></div>` : ""}
     ${!guest && nvS && !masked ? `<div class="dk-sec"><h3>Vision nocturne</h3><div class="seg nv">${(nvS.attributes.options || []).map((o) => `<button data-nv="${esc(o)}" class="${o === nvS.state ? "on" : ""}">${esc(NV[String(o).toLowerCase()] || o)}</button>`).join("")}</div></div>` : ""}
     <div class="dk-sec"><h3>Actions</h3><div class="actions">
@@ -430,21 +444,30 @@ function renderDock(force) {
     ${!guest && more.length ? `<details class="dk-more"><summary>Plus de réglages (${more.length})</summary><div class="toggles">${more.map((x) => `<div class="tg"><span>${esc(x.label)}</span><button class="switch ${entState(c, x.ent) === "on" ? "on" : ""}" data-qt="${esc(x.ent)}"></button></div>`).join("")}</div></details>` : ""}`;
   if (S.dockMoreOpen) { const d = $(".dk-more", dock); if (d) d.open = true; }
 }
-// maintien des flèches PTZ : un pas toutes les 600 ms
-let ptzHold = null;
+// maintien des flèches PTZ : un pas toutes les 600 ms (Imou) ou mouvement continu jusqu'au relâchement (Reolink)
+let ptzHold = null; let ptzHeld = null;
 document.addEventListener("pointerdown", (e) => {
   const b = e.target.closest("#dock [data-ptz]"); if (!b) return;
   const id = S.sel; const dir = b.dataset.ptz; b.classList.add("press");
+  if (camById(id)?.ha?.ptz_stop) { ptzHeld = id; ptz(id, dir, 1, true); return; }
   ptz(id, dir); clearInterval(ptzHold); ptzHold = setInterval(() => ptz(id, dir), 600);
 });
-["pointerup", "pointercancel", "pointerleave"].forEach((ev) => document.addEventListener(ev, () => { clearInterval(ptzHold); ptzHold = null; $$("#dock .press").forEach((x) => x.classList.remove("press")); }));
+["pointerup", "pointercancel", "pointerleave"].forEach((ev) => document.addEventListener(ev, () => {
+  clearInterval(ptzHold); ptzHold = null; $$("#dock .press").forEach((x) => x.classList.remove("press"));
+  if (ptzHeld) { const c = camById(ptzHeld); ptzHeld = null; if (c?.ha?.ptz_stop) haSvc("button", "press", { entity_id: c.ha.ptz_stop }, () => post(`api/cameras/${encodeURIComponent(c.id)}/ptz/stop`)); }
+}));
 document.addEventListener("toggle", (e) => { if (e.target.classList?.contains("dk-more")) S.dockMoreOpen = e.target.open; }, true);
 document.addEventListener("click", async (e) => {
   const dock = e.target.closest("#dock"); if (!dock) return;
   const c = camById(S.sel); if (!c) return;
   const b = e.target.closest("button"); if (!b || b.dataset.ptz) return;
   const t = S.tiles.get(c.id);
-  if (b.dataset.preset) { $$("[data-preset]", dock).forEach((x) => x.classList.toggle("on", x === b)); await selectOpt(c, c.ha.presets, b.dataset.preset); return toast("Direction : " + b.dataset.preset); }
+  if (b.dataset.preset) {
+    $$("[data-preset]", dock).forEach((x) => x.classList.toggle("on", x === b));
+    if (b.dataset.preset === GUARD && c.ha.guard) await haSvc("button", "press", { entity_id: c.ha.guard }, () => post(`api/cameras/${encodeURIComponent(c.id)}/preset`, { option: GUARD }));
+    else await selectOpt(c, c.ha.presets, b.dataset.preset);
+    return toast("Direction : " + b.dataset.preset);
+  }
   if (b.dataset.nv) { $$("[data-nv]", dock).forEach((x) => x.classList.toggle("on", x === b)); return selectOpt(c, c.ha.night_vision, b.dataset.nv); }
   if (b.dataset.qt) {
     const ent = b.dataset.qt; const kind = b.dataset.kind;
@@ -924,20 +947,20 @@ function cameraForm(c, i) {
   return `<form class="panel cam-form" data-camform="${esc(c.id)}" style="--c:${camColor(c, i)}">
     <div class="head"><h2><i></i>${esc(c.name)}</h2><div class="pills"><span class="pill ${status[0]}">${status[1]}</span>${c.codec ? `<span class="pill">${esc(c.codec.toUpperCase())}${c.sub_codec ? " · SD " + esc(c.sub_codec.toUpperCase()) : ""}</span>` : ""}</div></div>
 
-    ${step(1, "Connexion à la caméra", "L'adresse IP se trouve dans l'appli Imou (Appareil → Paramètres → Infos réseau). Le mot de passe est le <b>code de sécurité</b> à 6 caractères imprimé sous la caméra.")}
+    ${step(1, "Connexion à la caméra", c.brand === "reolink" ? "Caméra Reolink : si elle passe par go2rtc (étape 2), le mot de passe n'est utile que dans go2rtc.yaml ; sinon c'est celui de la caméra dans l'appli Reolink." : "L'adresse IP se trouve dans l'appli Imou (Appareil → Paramètres → Infos réseau). Le mot de passe est le <b>code de sécurité</b> à 6 caractères imprimé sous la caméra.")}
     <div class="form">
       ${fld("Nom", "name", c.name)}${fld("Pièce", "location", c.location, { ph: "Salon, terrasse…" })}
       ${fld("Adresse IP", "ip", c.ip, { ph: "192.168.1.50" })}
-      ${fld("Code de sécurité", "password", "", { type: "password", ph: c.password_configured ? "•••••• (enregistré)" : "ABC123", attrs: 'autocomplete="new-password"' })}
+      ${fld(c.brand === "reolink" ? "Mot de passe" : "Code de sécurité", "password", "", { type: "password", ph: c.password_configured ? "•••••• (enregistré)" : "ABC123", attrs: 'autocomplete="new-password"' })}
     </div>
     <details class="adv"><summary>Réglages avancés de connexion</summary><div class="form">
-      ${fld("Identifiant", "username", c.username || "admin", { hint: "admin sur les caméras Imou" })}${fld("Port RTSP", "port", c.port || 554, { type: "number", hint: "554 (et non 37777, réservé à l'appli Imou)" })}
+      ${fld("Identifiant", "username", c.username || "admin", { hint: "admin sur les caméras Imou et Reolink" })}${fld("Port RTSP", "port", c.port || 554, { type: "number", hint: "554 (et non 37777, réservé à l'appli Imou)" })}${hidden("ha.brand", c.ha.brand || "")}
       ${fld("Flux principal (HD)", "rtsp_path", c.rtsp_path, { full: true })}${fld("Sous-flux (SD)", "sub_path", c.sub_path, { full: true, hint: "Laissez vide pour utiliser le flux HD partout." })}
     </div></details>
     <div class="testline">${t ? `<span class="pill ${t.ok ? "good" : "bad"}">${t.ok ? "✓" : "✕"}</span><span>${esc(t.msg)}</span>` : '<span class="muted">Enregistrez puis testez la connexion.</span>'}<span class="spacer"></span><button type="button" class="btn" data-test>Tester la connexion</button></div>
 
-    ${step(2, "Pilotage depuis Home Assistant", "Choisissez la caméra Imou correspondante : orientation, positions, confidentialité, détection de mouvement et réglages sont associés automatiquement.")}
-    ${haOk ? `<div class="form"><label class="field full"><span>Caméra Imou dans Home Assistant</span><select data-device><option value="">— Aucune —</option>${devs.map((d) => `<option value="${esc(d.id)}" ${cur && cur.id === d.id ? "selected" : ""}>${esc(d.name)}${d.camera_guess === c.id && !cur ? " (suggérée)" : ""}</option>`).join("")}</select></label></div>
+    ${step(2, "Pilotage depuis Home Assistant", "Choisissez la caméra correspondante (Imou ou Reolink) : orientation, positions, confidentialité, détection et réglages sont associés automatiquement.")}
+    ${haOk ? `<div class="form"><label class="field full"><span>Caméra dans Home Assistant</span><select data-device><option value="">— Aucune —</option>${devs.map((d) => `<option value="${esc(d.id)}" ${cur && cur.id === d.id ? "selected" : ""}>${esc(d.name)}${d.brand === "reolink" ? " · Reolink" : ""}${d.camera_guess === c.id && !cur ? " (suggérée)" : ""}</option>`).join("")}</select></label></div>
       <div class="caps">${capsHtml(c.ha.prefix ? c.ha : null)}</div>` : '<div class="empty">Home Assistant n\'est pas connecté à SENTINEL : redémarrez l\'application, puis revenez ici.</div>'}
     <div class="form" style="margin-top:14px">
       ${streamSel("Flux temps réel HD (go2rtc)", "go2rtc_hd", c.go2rtc?.hd, SETUP.go2rtc?.cameras?.[c.id]?.hd)}
@@ -948,7 +971,7 @@ function cameraForm(c, i) {
       ${fld("Mot-clé", "ha.prefix", c.ha.prefix)}${fld("Mouvement", "ha.motion", c.ha.motion)}${fld("Confidentialité", "ha.privacy", c.ha.privacy)}
       ${fld("PTZ haut", "ha.ptz.up", c.ha.ptz.up)}${fld("PTZ bas", "ha.ptz.down", c.ha.ptz.down)}${fld("PTZ gauche", "ha.ptz.left", c.ha.ptz.left)}${fld("PTZ droite", "ha.ptz.right", c.ha.ptz.right)}
       ${fld("Positions", "ha.presets", c.ha.presets)}${fld("Vision nocturne", "ha.night_vision", c.ha.night_vision)}${fld("Carte SD", "ha.storage", c.ha.storage)}${fld("État", "ha.status", c.ha.status)}
-      ${fld("Redémarrer", "ha.reboot", c.ha.reboot)}${fld("Heure", "ha.time_sync", c.ha.time_sync)}${fld("Sirène", "ha.siren", c.ha.siren || "")}${fld("Réglages affichés", "ha.switches", list(c.ha.switches), { full: true, area: true })}
+      ${fld("Redémarrer", "ha.reboot", c.ha.reboot)}${fld("Heure", "ha.time_sync", c.ha.time_sync)}${fld("Sirène", "ha.siren", c.ha.siren || "")}${fld("Arrêt PTZ (Reolink)", "ha.ptz_stop", c.ha.ptz_stop || "")}${fld("Point de garde (Reolink)", "ha.guard", c.ha.guard || "")}${fld("Réglages affichés", "ha.switches", list(c.ha.switches), { full: true, area: true })}
     </div></details>
 
     ${step(3, "Options", "")}
@@ -964,7 +987,7 @@ function cameraForm(c, i) {
 function renderSettings() {
   const s = S.settings; const cams = S.dash?.cameras || []; const body = $("#settingsBody"); const P = SETUP.pickers || {};
   const haOk = S.dash?.home_assistant;
-  const banner = haOk ? `<div class="assist"><div><b>Configuration automatique</b><span>SENTINEL associe vos caméras Imou et remplit les réglages depuis Home Assistant. Vous pourrez tout ajuster ensuite.</span></div><button class="btn primary" data-autoconf>✦ Tout configurer</button></div>`
+  const banner = haOk ? `<div class="assist"><div><b>Configuration automatique</b><span>SENTINEL associe vos caméras Imou et Reolink et remplit les réglages depuis Home Assistant. Vous pourrez tout ajuster ensuite.</span></div><button class="btn primary" data-autoconf>✦ Tout configurer</button></div>`
     : `<div class="assist warn"><div><b>Home Assistant non connecté</b><span>Redémarrez l'application SENTINEL (Paramètres → Applications → SENTINEL → Redémarrer) pour activer le pilotage, les détections et l'IA.</span></div></div>`;
   if (S.stab === "cameras") {
     body.innerHTML = banner + cams.map(cameraForm).join("") + `<form class="panel" id="addCam"><div class="sub" style="margin-top:0">Ajouter une caméra</div><div class="form">${fld("Identifiant court", "id", "", { ph: "garage", hint: "minuscules, sans espace" })}${fld("Nom", "name", "", { ph: "Garage" })}</div><div class="foot"><button class="btn primary">Ajouter</button></div></form>`;
@@ -1021,8 +1044,10 @@ function formData(f) {
 }
 const list = (v) => (v || []).join(", ");
 const splitList = (v) => String(v || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+const REOLINK_PATHS = ["/h264Preview_01_main", "/h264Preview_01_sub"];
 function applyMapping(f, m) {
-  ["prefix", "motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren"].forEach((k) => { f.elements["ha." + k].value = m[k] || ""; });
+  ["prefix", "brand", "motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren", "ptz_stop", "guard"].forEach((k) => { if (f.elements["ha." + k]) f.elements["ha." + k].value = m[k] || ""; });
+  if (m.brand === "reolink" && /realmonitor/.test(f.elements.rtsp_path.value || "/cam/realmonitor")) { f.elements.rtsp_path.value = REOLINK_PATHS[0]; f.elements.sub_path.value = REOLINK_PATHS[1]; }
   ["up", "down", "left", "right"].forEach((k) => { f.elements["ha.ptz." + k].value = (m.ptz || {})[k] || ""; });
   f.elements["ha.switches"].value = (m.switches || []).join(", ");
   const caps = $(".caps", f); if (caps) caps.innerHTML = capsHtml(m.prefix ? m : null);
@@ -1086,7 +1111,8 @@ async function autoConfigure(btn) {
       const g = SETUP.go2rtc?.cameras?.[c.id] || {};
       const needG = (!c.go2rtc?.hd && g.hd) || (!c.go2rtc?.sd && g.sd);
       if (!d && !needG) continue;
-      const body = { go2rtc_hd: c.go2rtc?.hd || g.hd || "", go2rtc_sd: c.go2rtc?.sd || g.sd || "", nvr_channel: c.nvr_channel || 0, name: c.name, location: c.location || "", ip: c.ip, port: c.port === 37777 ? 554 : c.port, username: c.username || "admin", password: "", rtsp_path: c.rtsp_path, sub_path: c.sub_path, enabled: c.enabled, auto_record: c.auto_record, preload_sd: c.preload_sd, color: c.color || "", decor: c.decor || "", ha: d ? d.mapping : c.ha };
+      const reo = d?.brand === "reolink" && /realmonitor/.test(c.rtsp_path || "/cam/realmonitor");
+      const body = { go2rtc_hd: c.go2rtc?.hd || g.hd || "", go2rtc_sd: c.go2rtc?.sd || g.sd || "", nvr_channel: reo ? 0 : c.nvr_channel || 0, name: c.name, location: c.location || "", ip: c.ip, port: c.port === 37777 ? 554 : c.port, username: c.username || "admin", password: "", rtsp_path: reo ? REOLINK_PATHS[0] : c.rtsp_path, sub_path: reo ? REOLINK_PATHS[1] : c.sub_path, enabled: c.enabled, auto_record: c.auto_record, preload_sd: c.preload_sd, color: c.color || "", decor: c.decor || "", ha: d ? d.mapping : c.ha };
       await api(`api/cameras/${encodeURIComponent(c.id)}`, { method: "PUT", body: JSON.stringify(body) });
       done.push(`${c.name}${d ? " ↔ " + d.name : ""}${needG ? " (temps réel)" : ""}`);
     }
