@@ -1,5 +1,8 @@
 # Journal des modifications
 
+## 0.5.1
+- Relecture carte SD / enregistreur : plusieurs formats d'URL Dahua essayés, délai réseau borné, et message précis (identifiants refusés, port injoignable, aucun enregistrement sur cette voie, relecture non proposée) au lieu d'une erreur générique ; erreur détaillée dans le journal technique (sans mot de passe).
+
 ## 0.5.0 — NVR professionnel
 - Direct quasi instantané : quand SENTINEL est ouvert dans Home Assistant, la vidéo passe par go2rtc (WebRTC, MSE pour le H.265), comme la vue vidéo FariCasa. Repli HLS automatique.
 - Dock de contrôle toujours visible pour la caméra sélectionnée : joystick PTZ (maintien = déplacement continu), mode Viser, zoom, positions, contrôles rapides (confidentialité, lumière, détection personne / mouvement, suivi auto, sirène), vision nocturne, actions et réglages supplémentaires.

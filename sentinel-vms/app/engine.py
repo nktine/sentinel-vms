@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timedelta, timezone
@@ -72,8 +73,8 @@ def capture_url(c, hd=True):
     return rtsp_url(c, sub=not hd and bool(c.get("sub_path")))
 
 
-def playback_url(c, source, at):
-    """Relecture Dahua/Imou : carte SD de la caméra ou enregistreur (NVR)."""
+def playback_urls(c, source, at):
+    """Variantes d'URL de relecture Dahua/Imou (carte SD de la caméra ou enregistreur), de la plus courante à la plus rare."""
     local = at.astimezone(local_tz())
     start = local.strftime("%Y_%m_%d_%H_%M_%S")
     end = (local + timedelta(hours=3)).strftime("%Y_%m_%d_%H_%M_%S")
@@ -81,41 +82,69 @@ def playback_url(c, source, at):
         n = store.settings()["nvr"]
         if not n.get("ip"):
             raise RuntimeError("Renseignez l'adresse de l'enregistreur Imou dans Réglages → Stockage.")
-        auth = f"{quote(n.get('username') or '', safe='')}:{quote(n.get('password') or '', safe='')}@"
+        host = f"{quote(n.get('username') or '', safe='')}:{quote(n.get('password') or '', safe='')}@{n['ip']}:{int(n.get('port') or 554)}"
         ch = int(c.get("nvr_channel") or 0) or 1
-        return f"rtsp://{auth}{n['ip']}:{int(n.get('port') or 554)}/cam/playback?channel={ch}&subtype=0&starttime={start}&endtime={end}"
-    user = quote(c["username"] or "", safe="")
-    password = quote(c["password"] or "", safe="")
-    return f"rtsp://{user}:{password}@{c['ip']}:{int(c['port'])}/cam/playback?channel=1&subtype=0&starttime={start}&endtime={end}"
+    else:
+        host = f"{quote(c['username'] or '', safe='')}:{quote(c['password'] or '', safe='')}@{c['ip']}:{int(c['port'])}"
+        ch = 1
+    base = f"rtsp://{host}/cam/playback?channel={ch}"
+    return [f"{base}&starttime={start}&endtime={end}", f"{base}&subtype=0&starttime={start}&endtime={end}", f"{base}&starttime={start}"]
+
+
+def _clean(text):
+    return re.sub(r"rtsp://[^@\s/]+@", "rtsp://***@", text or "")
+
+
+def explain_playback(err, source, c):
+    who = "L'enregistreur" if source == "nvr" else "La caméra"
+    e = err.lower()
+    if "401" in e or "unauthorized" in e:
+        return f"{who} refuse les identifiants : vérifiez " + ("ceux de l'enregistreur (Réglages → Stockage)." if source == "nvr" else "le code de sécurité de la caméra.")
+    if "connection refused" in e or "timed out" in e or "no route" in e or "timeout" in e:
+        return f"{who} ne répond pas en RTSP sur le port 554."
+    if "404" in e or "not found" in e or "454" in e or "400" in e or "bad request" in e or "461" in e:
+        return f"{who} n'a pas d'enregistrement à cet instant" + (" sur cette voie (vérifiez la voie de la caméra dans Réglages → Caméras)." if source == "nvr" else ", ou ne propose pas la relecture RTSP de sa carte SD.")
+    return f"{who} n'a renvoyé aucune vidéo pour cet instant." + (f" ({err[-160:]})" if err else "")
 
 
 async def start_playback(c, source, at):
     key = f"pb:{c['id']}"
     outdir = store.LIVE / c["id"] / "pb"
     outdir.mkdir(parents=True, exist_ok=True)
-    async with LOCK:
-        await stop_process(key)
-        for f in outdir.glob("*"):
-            if f.is_file():
-                f.unlink(missing_ok=True)
-        args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", playback_url(c, source, at),
-                "-map", "0:v:0", "-an", "-c:v", "copy"]
-        if source == "camera" and c.get("codec") in ("hevc", "h265"):
-            args += ["-tag:v", "hvc1"]
-        args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
-                 "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "append_list+omit_endlist+independent_segments",
-                 "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(outdir / "index.m3u8")]
-        await start_process(key, args)
-    touch_live(c["id"], "pb")
     playlist = outdir / "index.m3u8"
-    for _ in range(80):
-        if playlist.exists() and playlist.stat().st_size > 0:
-            return f"media/live/{quote(c['id'])}/pb/index.m3u8"
-        if not running(key):
+    errlog = outdir / "ffmpeg.log"
+    last = ""
+    for url in playback_urls(c, source, at):
+        async with LOCK:
+            await stop_process(key)
+            for f in outdir.glob("*"):
+                if f.is_file():
+                    f.unlink(missing_ok=True)
+            args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "10000000",
+                    "-i", url, "-map", "0:v:0", "-an", "-c:v", "copy"]
+            if source == "camera" and c.get("codec") in ("hevc", "h265"):
+                args += ["-tag:v", "hvc1"]
+            args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
+                     "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "append_list+omit_endlist+independent_segments",
+                     "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(playlist)]
+            await start_process(key, args, stderr_path=errlog)
+        touch_live(c["id"], "pb")
+        for _ in range(60):
+            if playlist.exists() and playlist.stat().st_size > 0:
+                return f"media/live/{quote(c['id'])}/pb/index.m3u8"
+            if not running(key):
+                break
+            await asyncio.sleep(0.25)
+        await stop_process(key)
+        try:
+            last = _clean(errlog.read_text(errors="replace").strip().splitlines()[-1])
+        except (OSError, IndexError):
+            last = last or ""
+        log.warning("Relecture %s %s : %s", source, c["id"], last or "aucune image")
+        if "401" in last or "unauthorized" in last.lower() or "refused" in last.lower():
             break
-        await asyncio.sleep(0.25)
-    await stop_process(key)
-    raise RuntimeError("Aucun enregistrement à cet instant sur " + ("l'enregistreur." if source == "nvr" else "la carte SD de la caméra."))
+    store.event("playback_failed", f"Relecture impossible ({'enregistreur' if source == 'nvr' else 'carte SD'}) : {last or 'aucune image'}", c["id"])
+    raise RuntimeError(explain_playback(last, source, c))
 
 
 def is_masked(c):
@@ -141,10 +170,14 @@ async def stop_process(key):
             await proc.wait()
 
 
-async def start_process(key, args):
+async def start_process(key, args, stderr_path=None):
     await stop_process(key)
-    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
-                                                stderr=asyncio.subprocess.DEVNULL)
+    err = open(stderr_path, "wb") if stderr_path else asyncio.subprocess.DEVNULL
+    try:
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=err)
+    finally:
+        if stderr_path:
+            err.close()
     PROCESSES[key] = proc
     return proc
 
