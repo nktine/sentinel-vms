@@ -1,5 +1,10 @@
 # Journal des modifications
 
+## 0.8.1
+- Direct sur tablette et petit écran de PC : les vidéos ne s'affichaient plus au-dessus des commandes (zone vidéo de largeur nulle). Corrigé, et une caméra seule tient désormais à l'écran.
+- Enregistreur Imou (NVR) retiré : source de relecture, réglages, voie par caméra et bouton TV associé. La relecture propose les archives SENTINEL et la carte SD.
+- Page d'accueil GitHub refaite (aperçus, prérequis Home Assistant, installation, prise en main) et documentation dans Home Assistant (onglet Documentation).
+
 ## 0.8.0 — Coffre-fort, téléphone et tablette
 - Coffre-fort : passages de l'enregistrement continu (bouton 🔒 de la Relecture, 30 s à 1 h) et détections (« Mettre au coffre-fort ») copiés à part, jamais purgés par la durée de conservation ; titre et note modifiables, téléchargement, suppression confirmée ; code facultatif à 4–8 chiffres (Réglages → Stockage), verrouillage automatique après 15 min d'inactivité.
 - Relecture : frise d'activité sous les archives (mouvement, personne, autres détections) tirée de l'historique Home Assistant, barres hautes et lisibles.

@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.8.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.8.1 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -93,7 +93,7 @@ async function refresh() {
     $("#guestPill").classList.toggle("hidden", !d.guest);
     $("#haDot").classList.toggle("on", d.home_assistant);
     $("#version").textContent = d.version;
-    $("#tvBtn").classList.toggle("hidden", !d.tv);
+    $("#tvBtn").classList.add("hidden");
     renderFilter();
     if (S.view === "live") { first ? renderLive() : updateLive(); renderRecent(); renderShortcuts(); }
     const todo = [];
@@ -446,7 +446,7 @@ function renderDock(force) {
     <div class="dk-sec"><h3>Actions</h3><div class="actions">
       ${!guest ? `<button class="btn" data-dk="shot" ${masked ? "disabled" : ""}>${ICON.shot} Capture</button><button class="btn" data-dk="rec" ${masked ? "disabled" : ""}>${ICON.rec} Clip 30 s</button><button class="btn" data-dk="replay">${ICON.replay} Relecture</button>` : ""}
       <button class="btn" data-dk="full" ${masked ? "disabled" : ""}>${ICON.full} Plein écran</button><button class="btn" data-dk="solo">${S.solo ? ICON.shrink + " Mosaïque" : ICON.expand + " Seule"}</button>
-      ${S.dash.tv && !guest ? `<button class="btn" data-dk="tv">${ICON.tv} Sur la TV</button>` : ""}</div></div>
+      </div></div>
     ${!guest && more.length ? `<details class="dk-more"><summary>Plus de réglages (${more.length})</summary><div class="toggles">${more.map((x) => `<div class="tg"><span>${esc(x.label)}</span><button class="switch ${entState(c, x.ent) === "on" ? "on" : ""}" data-qt="${esc(x.ent)}"></button></div>`).join("")}</div></details>` : ""}`;
   if (S.dockMoreOpen) { const d = $(".dk-more", dock); if (d) d.open = true; }
 }
@@ -619,13 +619,13 @@ $("#lightbox").addEventListener("click", async (e) => {
 });
 
 // ---------------------------------------------------------------- relecture (NVR pro)
-const SRC = { local: "Archives SENTINEL", camera: "Carte SD", nvr: "Enregistreur Imou" };
+const SRC = { local: "Archives SENTINEL", camera: "Carte SD" };
 const SPEEDS = [0.5, 1, 2, 4, 8, 16];
 const ZOOMS = [["24 h", 864e5], ["6 h", 216e5], ["1 h", 36e5], ["15 min", 9e5]];
 const R = () => S.replay;
 async function openReplay() {
   fillCamSelect($("#rCam"), false);
-  if (S.settingsNvr === undefined) S.settingsNvr = await api("api/settings").then((x) => !!x.nvr?.ip).catch(() => false);
+
   if (R().cam) $("#rCam").value = R().cam; else R().cam = $("#rCam").value;
   if (!R().day) R().day = ymd(new Date());
   R().src = R().src || "local"; R().speed = R().speed || 1;
@@ -646,7 +646,7 @@ async function loadReplay() {
   R().act = null;
   const key = R().cam + R().day;
   api(`api/replay/activity?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`).then((a) => { if (R().cam + R().day === key) { R().act = a.lanes || {}; renderTimeline(); } }).catch(() => {});
-  if (R().src === "local" && !R().data.segments.length && !R().userSrc && S.settingsNvr) { R().src = "nvr"; renderSrc(); }
+
   renderTimeline(); renderEvents();
 }
 const dayStart = () => new Date(R().day + "T00:00:00");
@@ -677,7 +677,7 @@ function renderTimeline() {
   const mins = d.segments.reduce((a, s) => a + (new Date(s.end) - new Date(s.start)) / 60000, 0);
   const c = camById(R().cam);
   $("#rInfo").textContent = remote ? `${SRC[R().src]} · ${d.incidents.length} événement(s)`
-    : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Enregistreur Imou »`;
+    : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Carte SD »`;
   updateCursor();
 }
 function renderEvents() {
@@ -720,7 +720,7 @@ function seekTo(when) {
   if (k < 0) {
     const nxt = d.segments.findIndex((s) => new Date(s.start) > t);
     if (nxt >= 0 && new Date(d.segments[nxt].start) - t < 600000) return playSeg(nxt, 0);
-    return toast("Aucune archive SENTINEL à cet instant : essayez « Enregistreur Imou »");
+    return toast("Aucune archive SENTINEL à cet instant : essayez « Carte SD »");
   }
   playSeg(k, (t - new Date(d.segments[k].start)) / 1000);
 }
@@ -767,7 +767,7 @@ function speedBadge() {
 }
 function setSpeed(x) {
   R().speed = x; const v = $("#rVideo"); v.playbackRate = x; renderSpeed(); speedBadge();
-  if (R().remote && x > 4) toast("Enregistreur : au-delà de 4×, la lecture peut marquer des pauses le temps de charger");
+  if (R().remote && x > 4) toast("Carte SD : au-delà de 4×, la lecture peut marquer des pauses le temps de charger");
 }
 function jumpEvent(dir) {
   const now = replayNow() || new Date(dir > 0 ? dayStart() : Date.now());
@@ -1084,7 +1084,7 @@ function cameraForm(c, i) {
     <div class="form" style="margin-top:14px">
       ${streamSel("Flux temps réel HD (go2rtc)", "go2rtc_hd", c.go2rtc?.hd, SETUP.go2rtc?.cameras?.[c.id]?.hd)}
       ${streamSel("Flux temps réel léger (go2rtc)", "go2rtc_sd", c.go2rtc?.sd, SETUP.go2rtc?.cameras?.[c.id]?.sd)}
-      ${fld("Voie sur l'enregistreur Imou", "nvr_channel", c.nvr_channel || "", { type: "number", ph: "1", hint: "Numéro de la caméra sur le NVR, pour sa relecture" })}
+
     </div>
     <details class="adv"><summary>Modifier les entités une par une</summary><div class="form">
       ${fld("Mot-clé", "ha.prefix", c.ha.prefix)}${fld("Mouvement", "ha.motion", c.ha.motion)}${fld("Confidentialité", "ha.privacy", c.ha.privacy)}
@@ -1126,9 +1126,9 @@ function renderSettings() {
   if (S.stab === "home") html = `${step(1, "Qui habite ici ?", "Sert à savoir si la maison est vide.")}
       ${multi("Occupants", "presence.people", p.people, P.people)}
       <div class="form">${single("Mode invités", "presence.guest_entity", p.guest_entity, P.guest, "Allumé = accès limité au direct.")}${single("Alarme", "presence.alarm_entity", p.alarm_entity, P.alarm)}</div>
-      ${step(2, "TV du salon", "Le bouton TV affiche la mosaïque de l'enregistreur Imou.")}
-      <div class="form">${single("TV", "tv.media_player", tv.media_player, P.media_player)}${single("Télécommande de la TV", "tv.remote", tv.remote, P.remote)}${fld("Entrée de l'enregistreur", "tv.command", tv.command, { hint: "TV_INPUT_HDMI_3 pour HDMI 3" })}${fld("Nom de la source attendue", "tv.source_match", tv.source_match)}</div>
-      ${step(3, "Raccourcis de la vue Direct", "")}
+
+
+      ${step(2, "Raccourcis de la vue Direct", "")}
       <div class="field full">${hidden("shortcuts", list(s.shortcuts))}<div class="taglist" id="scTags">${s.shortcuts.map((e) => `<span class="tag">${esc((P.shortcuts || []).find((x) => x.entity_id === e)?.name || (S.dash?.shortcuts || []).find((x) => x.entity_id === e)?.name || e)}<button type="button" data-untag="${esc(e)}">✕</button></span>`).join("") || '<span class="muted">Aucun raccourci.</span>'}</div>
       <div style="display:flex;gap:8px;margin-top:8px"><select id="scAdd" style="flex:1"><option value="">Ajouter un raccourci…</option>${(P.shortcuts || []).filter((x) => !s.shortcuts.includes(x.entity_id)).map((x) => `<option value="${esc(x.entity_id)}">${esc(x.name)}</option>`).join("")}</select></div></div>`;
   if (S.stab === "privacy") html = `<p class="muted">Si une automatisation Home Assistant masque déjà vos caméras, laissez cette option désactivée.</p>
@@ -1140,9 +1140,9 @@ function renderSettings() {
       ${fld("Garder l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
       ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
       ${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>
-      ${step(2, "Enregistreur Imou (NVR)", "Pour relire ses enregistrements depuis SENTINEL. Identifiants du NVR (ceux de son interface web).")}
-      <div class="form">${fld("Adresse IP", "nvr.ip", s.nvr.ip, { ph: "192.168.1.29" })}${fld("Identifiant", "nvr.username", s.nvr.username)}${fld("Mot de passe", "nvr.password", "", { type: "password", ph: s.nvr.password_configured ? "•••••• (enregistré)" : "", attrs: 'autocomplete="new-password"' })}${fld("Port RTSP", "nvr.port", s.nvr.port, { type: "number" })}</div>
-      ${step(3, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
+
+
+      ${step(2, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
       <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras Imou (connexions limitées).", "go2rtc.restream", s.go2rtc.restream)}</div>
       <div class="form" style="margin-top:12px">${fld("Adresse du relais", "go2rtc.rtsp_base", s.go2rtc.rtsp_base)}</div>`;
   body.innerHTML = banner + `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;

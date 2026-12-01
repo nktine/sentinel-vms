@@ -1,110 +1,283 @@
+<div align="center">
+
+<img src="sentinel-vms/app/assets/icon.svg" width="88" alt="SENTINEL">
+
 # SENTINEL VMS
 
-Application de vidéosurveillance légère et autonome pour Home Assistant OS (Raspberry Pi 5 ARM64 et amd64). Elle reprend toutes les fonctions de la vue Vidéo FariCasa : direct HD/SD, pilotage des caméras Imou, détections avec analyse IA, relecture, suppression des clips, maintenance, affichage sur la TV et vie privée. Elle ajoute aussi une carte Lovelace pour le tableau de bord.
+**La vidéosurveillance professionnelle, intégrée à Home Assistant.**
+Direct instantané, relecture à la seconde, détections analysées par IA, coffre-fort vidéo, sur PC, tablette et téléphone.
 
-## Fonctions (version 0.4.0)
+[![Version](https://img.shields.io/badge/version-0.8.1-5ff0ff?style=flat-square&labelColor=0b1424)](sentinel-vms/CHANGELOG.md)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-application-3d7bff?style=flat-square&logo=homeassistant&logoColor=white&labelColor=0b1424)](https://www.home-assistant.io/)
+[![Architectures](https://img.shields.io/badge/arch-aarch64%20%7C%20amd64-34d399?style=flat-square&labelColor=0b1424)](sentinel-vms/config.yaml)
+[![Langue](https://img.shields.io/badge/interface-fran%C3%A7ais-a78bfa?style=flat-square&labelColor=0b1424)](#)
 
-### Direct et pilotage
-- Mosaïque en direct avec filtre par caméra et qualité Auto / HD / SD. En mode Auto, la mosaïque est en SD et une caméra seule passe en HD.
-- Flux HLS fMP4 sans transcodage. Le H.265 est étiqueté `hvc1` pour la lecture MSE (Chrome) ou native (Safari). Si le navigateur ne lit pas le H.265, la caméra repasse en SD.
-- Une seule session HD par caméra. Les flux inactifs sont arrêtés au bout de 45 s, et le flux SD peut être préchauffé pour une première image immédiate.
-- Pastille de mouvement (« Mouvement » ou « il y a 6 h ») et contour lumineux de la tuile pendant un mouvement.
-- Orientation PTZ par flèches, mode « Viser » (on touche un point de l'image) et positions enregistrées Imou.
-- Zoom numérique de 1× à 6× : molette, pincement, double-tap, déplacement en glissant.
-- Actions sur chaque tuile : capture, enregistrement manuel de 30 s, relecture à l'instant, plein écran.
-- Réglages Imou depuis la caméra agrandie : interrupteurs (détection humaine, animaux, bruit anormal, sirène, projecteur, WDR…) et vision nocturne au choix direct.
-- Raccourcis Home Assistant : mode invités, projecteur, sirène, alarme, vie privée…
-- Raccourcis clavier : D / E / R / M pour changer de vue, flèches = PTZ, + / − / 0 = zoom, V = viser, F = plein écran, Échap.
+[![Ajouter le dépôt à Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fnktine%2Fsentinel-vms)
 
-### Détections, analyse IA, relecture
-- Un mouvement Home Assistant (binary_sensor Imou) ouvre un **incident**. Les mouvements rapprochés sont regroupés selon un délai réglable, 90 s par défaut.
-- Pour chaque incident : 3 images et un clip pris sur le flux SD déjà ouvert. Cela évite une connexion de plus à la caméra et garde environ 2 s d'images avant le mouvement.
-- Analyse IA via `ai_task.generate_data`, avec plusieurs moteurs pris dans l'ordre (le suivant sert de secours).
-  - Contexte fourni à l'IA : heure, jour ou nuit, présence, invités, alarme et décor habituel de la pièce.
-  - Résultat structuré : personne, nombre, catégorie, action, visage, objets, niveau (info / attention / alerte), raison, résumé et détail.
-- Notifications avec image, déclenchées en absence, la nuit ou en cas d'alerte (règle réglable). Les alertes sont envoyées en priorité haute (« time-sensitive »).
-- Vue Événements : filtres par caméra, catégorie, niveau et jour.
-- Visionneuse d'événement : image ou clip, navigation ← →, Réanalyser, Relecture à cet instant, téléchargement du clip, image HD.
-- **Suppression** d'un événement, ou de tous les clips du jour (option : une seule caméra), toujours confirmée par un second appui.
-- Relecture de l'enregistrement continu sur une frise de 24 h avec marqueurs d'événements. Clavier : ±10 s, et Maj + ← → pour passer à l'événement précédent ou suivant.
+<img src="docs/hero.jpg" alt="SENTINEL sur PC et téléphone" width="100%">
 
-### Maintenance, TV, vie privée, invités
-- Maintenance par caméra : état, carte SD (alerte au-delà de 85 %), codec HD/SD, vérification du codec, synchronisation de l'heure, redémarrage (double appui).
-- Côté serveur : stockage libre, FFmpeg, Home Assistant, flux actifs et journal technique.
-- « Afficher sur la TV » : allume la TV si besoin, bascule sur l'entrée HDMI de l'enregistreur Imou, vérifie la source et renvoie la commande une fois si besoin.
-- Vie privée :
-  - Une caméra masquée n'a ni flux, ni enregistrement, ni analyse.
-  - Le bouton « Afficher l'image » lève le masque.
-  - Règle automatique facultative : masquage quand tous les occupants sont présents. En veille de nuit (téléphones en charge, soleil couché, TV éteinte depuis N minutes), les caméras restent actives.
-- Mode invités : quand l'entité choisie est allumée, seuls le direct et l'orientation restent accessibles. Il n'y a plus ni relecture, ni réglages, ni suppression, ni médias.
+</div>
 
-## Carte Lovelace
+---
 
-Au démarrage, l'application copie la carte dans `/config/www/sentinel/`. Pour l'utiliser :
+## Sommaire
 
-1. **Paramètres → Tableaux de bord → ⋮ → Ressources → Ajouter**.
-   - URL : `/local/sentinel/sentinel-vms-card.js?v=0.4.0`
-   - Type : *Module JavaScript*
-2. Ajoute une carte manuelle :
+- [Pourquoi SENTINEL](#pourquoi-sentinel)
+- [Aperçu](#aperçu)
+- [Fonctionnalités](#fonctionnalités)
+- [Prérequis](#prérequis)
+- [Installation](#installation)
+- [Premier démarrage](#premier-démarrage)
+- [Carte pour le tableau de bord](#carte-pour-le-tableau-de-bord)
+- [Prise en main](#prise-en-main)
+- [Stockage, vie privée et sécurité](#stockage-vie-privée-et-sécurité)
+- [Dépannage](#dépannage)
+- [Feuille de route](#feuille-de-route)
+
+---
+
+## Pourquoi SENTINEL
+
+| | |
+|---|---|
+| **Tout dans Home Assistant** | Une application (add-on) avec son interface dans la barre latérale, sans serveur ni abonnement à côté. |
+| **Léger** | Pensé pour un Raspberry Pi 5 : aucun réencodage, flux recopiés tels quels, une seule connexion par caméra grâce à go2rtc. |
+| **Instantané** | Direct en WebRTC par go2rtc, repli automatique en HLS. |
+| **Intelligent** | Chaque détection est décrite par l'IA de votre choix, avec le contexte de la maison (présence, nuit, alarme, invités). |
+| **Pensé pour tous les écrans** | Mises en page dédiées : PC (même petit écran), tablette murale, téléphone. |
+| **Respect de la vie privée** | Masquage automatique quand vous êtes là, mode invités, tout reste en local. |
+
+## Aperçu
+
+<table>
+<tr>
+<td width="50%"><img src="docs/direct.jpg" alt="Direct"><br><b>Direct</b> : mosaïque temps réel, détections IA en cours sur l'image, commandes de la caméra (orientation, positions, contrôles, actions).</td>
+<td width="50%"><img src="docs/relecture.jpg" alt="Relecture"><br><b>Relecture</b> : recherche à la seconde, lecture de ½× à 16×, avant ou arrière, image par image, frise d'activité (mouvement, personne, autres détections).</td>
+</tr>
+<tr>
+<td><img src="docs/evenements.jpg" alt="Événements"><br><b>Événements</b> : chaque détection avec son image, son clip HD et l'analyse de l'IA, filtrables par caméra, catégorie, niveau et jour.</td>
+<td><img src="docs/detection.jpg" alt="Détection"><br><b>Visionneuse</b> : analyse détaillée, réanalyse, relecture à l'instant, téléchargement, mise au coffre-fort.</td>
+</tr>
+<tr>
+<td><img src="docs/coffre-fort.jpg" alt="Coffre-fort"><br><b>Coffre-fort</b> : les vidéos importantes, protégées par un code et jamais effacées automatiquement.</td>
+<td><img src="docs/tablette.jpg" alt="Tablette"><br><b>Tablette</b> : la vidéo en haut, les commandes en colonnes juste dessous.</td>
+</tr>
+</table>
+
+<div align="center"><img src="docs/telephone.jpg" alt="SENTINEL sur téléphone" width="92%"><br><sub>Sur téléphone : direct et commandes au pouce, relecture avec vidéo fixe en haut, coffre-fort.</sub></div>
+
+## Fonctionnalités
+
+<details open>
+<summary><b>Direct et pilotage</b></summary>
+
+- Mosaïque ou caméra seule, qualité **Auto / HD / SD** (Auto : SD en mosaïque, HD quand une caméra est agrandie).
+- Direct quasi instantané en **WebRTC / MSE** par go2rtc, repli **HLS** sans réencodage. Le H.265 est géré : si le navigateur ne le lit pas, SENTINEL affiche le flux léger ou le fait convertir.
+- **Détections IA en cours** sur l'image (personne, animal, véhicule, pleurs, visage, colis…), pastille de mouvement et contour lumineux.
+- **Orientation PTZ** au joystick (maintien = mouvement continu), mode **Viser** (on touche un point de l'image), positions enregistrées, point de garde.
+- **Zoom numérique** jusqu'à 6× : molette, pincement, glisser.
+- **Contrôles rapides** : confidentialité, lumière, détection, suivi automatique, sirène (double appui), vision nocturne.
+- **Actions** : capture, clip de 30 s, relecture à l'instant, plein écran.
+- **Raccourcis** Home Assistant de votre choix : mode invités, projecteur, alarme…
+</details>
+
+<details>
+<summary><b>Détections et analyse IA</b></summary>
+
+- Un mouvement ouvre un **incident** ; les mouvements rapprochés sont regroupés (délai réglable).
+- Images et clip pris sur le flux déjà ouvert : environ 2 s d'images **avant** le mouvement, aucune connexion de plus à la caméra.
+- Analyse par **n'importe quelle entité `ai_task`** de Home Assistant, plusieurs moteurs pouvant se relayer en cas de panne.
+- Résultat structuré : catégorie, nombre de personnes, action, visage, objets, **niveau** (info, attention, alerte), résumé.
+- **Notifications** avec image, selon une règle (absence, nuit, alerte), les alertes en priorité haute.
+</details>
+
+<details>
+<summary><b>Relecture professionnelle</b></summary>
+
+- Deux sources : **archives SENTINEL** (enregistrement continu) et **carte SD** de la caméra.
+- Recherche par date et heure à la seconde, jour précédent ou suivant.
+- Lecture et pause, ±10 s, ±30 s, **image par image**, **lecture arrière**, vitesses **½× à 16×**, événement précédent ou suivant.
+- **Frise** zoomable (24 h → 15 min) : archives, marqueurs d'événements et **activité** (mouvement, personne, autres détections) issue de l'historique Home Assistant.
+- Capture de l'image affichée, téléchargement de l'archive, plein écran.
+</details>
+
+<details>
+<summary><b>Coffre-fort</b></summary>
+
+- Depuis la relecture (bouton 🔒) : copie d'un passage de **30 s à 1 h**, avec des choix rapides (−30 s / +1 min 30, ± 5 min…).
+- Depuis une détection : « Mettre au coffre-fort » copie son clip.
+- Les éléments sont **jamais purgés** par la durée de conservation. On peut leur donner un titre et une note, les télécharger, et les supprimer avec confirmation.
+- **Code facultatif** de 4 à 8 chiffres (stocké haché), verrouillage automatique après 15 min.
+</details>
+
+<details>
+<summary><b>Maintenance, vie privée, invités</b></summary>
+
+- Par caméra : état, remplissage de la carte SD (alerte), codecs, enregistrement continu, vérification du codec, synchronisation de l'heure, redémarrage.
+- Serveur : version, stockage, FFmpeg, Home Assistant, flux actifs, journal technique.
+- **Vie privée** : caméra masquée = ni image, ni enregistrement, ni analyse ; règle automatique facultative (tout le monde à la maison) avec veille de nuit.
+- **Mode invités** : seuls le direct et l'orientation restent accessibles.
+</details>
+
+## Prérequis
+
+| Élément | Nécessaire | Détail |
+|---|:---:|---|
+| **Home Assistant OS** ou **Supervised** | ✅ | Les applications (add-ons) demandent le Supervisor. Home Assistant Container et Core ne les acceptent pas. |
+| Machine **aarch64** ou **amd64** | ✅ | Raspberry Pi 5 (4 Go ou plus), mini-PC, machine virtuelle. |
+| Caméras avec flux **RTSP** | ✅ | Accessibles sur le réseau local (adresse IP fixe conseillée). |
+| Stockage sur **SSD** | Recommandé | Indispensable pour l'enregistrement continu : une carte SD de Raspberry s'use vite. |
+| Intégration de la caméra dans Home Assistant | Recommandé | **Imou** ou **Reolink** : orientation, positions, confidentialité, détections, sirène, maintenance (associées automatiquement). |
+| **go2rtc** + carte **WebRTC Camera** ([AlexxIT, HACS](https://github.com/AlexxIT/WebRTC)) | Recommandé | Direct instantané et une seule connexion par caméra. Sans eux, SENTINEL utilise le HLS (quelques secondes de retard). |
+| Entité **`ai_task`** | Facultatif | Pour l'analyse IA : toute intégration qui fournit une tâche IA (Anthropic, Google, OpenAI, Ollama…). |
+| Application mobile Home Assistant | Facultatif | Pour les notifications avec image (`notify.mobile_app_…`). |
+| Compte **administrateur** | ✅ | L'interface et la carte passent par l'Ingress de Home Assistant. |
+
+> **Ordre de grandeur du stockage** : un flux à 2 Mbit/s occupe environ **21 Go par jour** et par caméra. Avec 7 jours de conservation et 2 caméras, prévoyez environ 300 Go.
+
+## Installation
+
+1. Cliquez sur le bouton **Ajouter le dépôt** ci-dessus, ou ajoutez-le à la main :
+   **Paramètres → Applications → Boutique → ⋮ → Dépôts** → `https://github.com/nktine/sentinel-vms`
+2. Installez **SENTINEL VMS**, puis activez **Démarrage au boot**, **Chien de garde** et **Afficher dans la barre latérale**.
+3. Démarrez l'application et ouvrez **SENTINEL** dans la barre latérale.
+
+**Mise à jour** : *Paramètres → Applications → Boutique → ⋮ → Rechercher des mises à jour*, puis **Mettre à jour** sur SENTINEL.
+
+## Premier démarrage
+
+SENTINEL vous guide : un bandeau indique ce qu'il reste à configurer.
+
+1. **Réglages → Caméras → ✦ Tout configurer**. SENTINEL :
+   - associe chaque caméra à son appareil Home Assistant (Imou ou Reolink) et remplit toutes ses commandes ;
+   - choisit les flux go2rtc correspondants ;
+   - reprend les personnes, le mode invités, l'alarme, les téléphones et les moteurs IA déjà présents dans Home Assistant.
+2. Pour chaque caméra, vérifiez l'**adresse IP** et le **mot de passe** (code de sécurité sous les caméras Imou), puis **Tester la connexion**.
+3. Activez l'**enregistrement continu** des caméras à archiver, et décrivez ce que voit la caméra d'habitude : l'IA sera plus juste.
+4. **Détection et IA** : quand analyser, quels moteurs, quand vous prévenir.
+5. **Stockage** : durées de conservation et, si vous le souhaitez, le **code du coffre-fort**.
+
+<details>
+<summary>Chemins RTSP usuels</summary>
+
+| Marque | Flux principal (HD) | Sous-flux (SD) |
+|---|---|---|
+| Imou / Dahua | `/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif` | `/cam/realmonitor?channel=1&subtype=1&unicast=true&proto=Onvif` |
+| Reolink | `/h264Preview_01_main` | `/h264Preview_01_sub` |
+
+Ils sont remplis automatiquement lors de l'association.
+</details>
+
+## Carte pour le tableau de bord
+
+Au démarrage, SENTINEL installe sa carte dans `/config/www/sentinel/`.
+
+1. **Paramètres → Tableaux de bord → ⋮ → Ressources → Ajouter une ressource**
+   URL `/local/sentinel/sentinel-vms-card.js?v=0.8.1`, type **Module JavaScript**.
+2. Sur un tableau de bord : **Modifier → Ajouter une carte → SENTINEL VMS**. Tout se règle visuellement :
+   - **Carte** : direct, dernières détections, raccourcis ; un toucher ouvre la caméra en HD avec ses commandes ;
+   - **Application complète** : SENTINEL entier dans le tableau de bord (idéal sur une tablette murale).
 
 ```yaml
 type: custom:sentinel-vms-card
+mode: compact          # compact (carte) ou app (application complète)
 title: Caméras
 quality: sd            # sd (léger) ou hd
-cameras: [rex3d, cruiser2]   # facultatif : ordre et sélection
+cameras: [salon, terrasse]   # facultatif : sélection et ordre
 show_events: true
 show_shortcuts: true
 ```
 
-Ce que fait la carte :
-- Mosaïque en direct avec pastilles de mouvement et contour lumineux.
-- Masque de vie privée avec bouton « Afficher l'image ».
-- Au toucher, la caméra s'ouvre en HD avec l'orientation et les positions.
-- Dernières détections avec l'analyse IA, et suppression par double appui.
-- Raccourcis, bouton TV et bouton d'ouverture de l'application complète.
+## Prise en main
 
-La carte passe par l'Ingress de Home Assistant : elle demande un compte administrateur.
+| Clavier (PC) | Action |
+|---|---|
+| `D` `E` `R` `C` `M` | Direct, Événements, Relecture, Coffre-fort, Maintenance |
+| `←` `↑` `→` `↓` | Orientation de la caméra (Direct) |
+| `+` `−` `0` · `V` · `F` | Zoom · Viser · Plein écran |
+| `Espace` / `K` · `J` · `L` | Pause · lecture arrière · avance (accélère) |
+| `,` `.` · `←` `→` · `Maj` + `←` `→` | Image par image · ±10 s · événement précédent / suivant |
+| `Échap` | Fermer une fenêtre |
 
-## Installation / mise à jour
+| Gestes (tablette, téléphone) | Action |
+|---|---|
+| Pincer, glisser | Zoomer et se déplacer dans l'image |
+| Double-toucher | Caméra seule / mosaïque |
+| Maintenir une flèche | Mouvement continu de la caméra |
+| Toucher la frise | Lire à cet instant |
 
-1. Dans Home Assistant, ouvre **Paramètres → Applications**, actualise le dépôt SENTINEL VMS et mets à jour vers 0.4.0.
-2. Démarre SENTINEL et ouvre son interface.
-3. Dans **Réglages → Caméras**, pour chaque caméra :
-   - Saisis l'adresse IP, l'identifiant, le mot de passe, le flux principal (HD) et le sous-flux (SD).
-   - Clique **Tester la connexion** : le codec HD et SD est mémorisé.
-   - Dans *Entités Home Assistant*, saisis le préfixe des entités Imou (par ex. `salon_rex_3d`), clique **Détecter**, vérifie la correspondance proposée, puis **Enregistrer**.
-   - Décris le décor habituel de la scène, pour améliorer l'analyse IA.
-4. Dans **Réglages → Détection et IA**, choisis les moteurs (`ai_task.…`), le moment de l'analyse et les services de notification.
-5. Dans **Réglages → Maison, TV et raccourcis**, renseigne les occupants (`person.*`), le mode invités, l'alarme, la TV (lecteur, télécommande, commande `TV_INPUT_HDMI_3`) et les raccourcis.
-6. Dans **Réglages → Vie privée**, laisse la règle automatique désactivée si une automatisation Home Assistant gère déjà le masquage.
+Toute action définitive (suppression, redémarrage, sirène, alarme) demande **un second appui**.
 
-Exemples de chemins RTSP Imou :
-- Flux principal : `/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif`
-- Sous-flux : `/cam/realmonitor?channel=1&subtype=1&unicast=true&proto=Onvif`
+## Stockage, vie privée et sécurité
 
-## Accès accordés à l'application
+| Données | Emplacement | Conservation |
+|---|---|---|
+| Enregistrement continu | `/data/recordings` (segments MP4 de 5 min) | 1 à 90 jours |
+| Détections (images, clips, analyses) | `/data/events` | 1 à 365 jours |
+| **Coffre-fort** | `/data/vault` | **Illimitée** (suppression manuelle uniquement) |
+| Réglages, secrets, journal | `/data/sentinel.db` (SQLite) | — |
 
-- `homeassistant_api` : lecture des états et appel des services (PTZ, réglages Imou, ai_task, notifications, TV, raccourcis).
-- `map: media` : pièces jointes de l'analyse IA (`/media/sentinel/ia`, supprimées après l'analyse) et images des notifications (gardées 7 jours).
-- `map: homeassistant_config` : installation de la carte dans `/config/www/sentinel/`.
+- Les mots de passe et les adresses RTSP ne quittent jamais le serveur.
+- Les vidéos ne sont servies qu'au travers de l'Ingress de Home Assistant, donc à un compte connecté.
+- Le code du coffre-fort est stocké salé et haché (PBKDF2), et chaque tentative erronée est ralentie.
+- Les images envoyées à l'IA sont supprimées après l'analyse.
+- Accès accordés : `homeassistant_api` (états et commandes), `media` (pièces jointes de l'IA et des notifications), `homeassistant_config` (installation de la carte).
 
-## Stockage et rétention
+## Dépannage
 
-- Base SQLite `/data/sentinel.db` : caméras, secrets, incidents, réglages et journal.
-- Enregistrement continu : `/data/recordings`, segments MP4 fragmentés de 5 min, conservés 1 à 90 jours.
-- Événements (images et clips) : `/data/events`, conservés 1 à 365 jours.
-- Segments HLS temporaires : `/data/live`.
+<details>
+<summary><b>Le direct met quelques secondes à apparaître</b></summary>
+Installez la carte WebRTC Camera et choisissez les flux go2rtc de chaque caméra (Réglages → Caméras, étape 2). Sinon SENTINEL passe par le HLS.
+</details>
 
-## Sécurité
+<details>
+<summary><b>« Enregistrement continu : Arrêté »</b></summary>
+La caméra est en vie privée (aucun enregistrement dans ce mode) ou l'enregistrement continu n'est pas activé dans ses options. Il reprend tout seul quand la vie privée se lève.
+</details>
 
-- Les mots de passe ne sont jamais renvoyés au navigateur. Les URL RTSP ne sortent pas du serveur.
-- Les médias sont servis uniquement à travers l'Ingress Home Assistant.
-- Les commandes Home Assistant se limitent aux entités associées à chaque caméra et aux raccourcis déclarés.
-- Toute action définitive demande une confirmation : suppression, redémarrage, sirène, alarme.
+<details>
+<summary><b>L'image HD ne s'affiche pas sur PC</b></summary>
+Le flux HD est sans doute en H.265, que certains navigateurs ne lisent pas. SENTINEL affiche le flux léger ; réglez la caméra en H.264 si possible.
+</details>
 
-## Limites connues
+<details>
+<summary><b>Pas d'analyse IA</b></summary>
+Vérifiez qu'une entité <code>ai_task</code> existe dans Home Assistant et qu'elle est cochée dans Réglages → Détection et IA, puis touchez « Réanalyser » sur une détection.
+</details>
 
-- L'audio n'est ni relayé ni enregistré (flux vidéo seul).
-- L'audio bidirectionnel et les zones de détection Imou ne sont pas accessibles en local.
-- La lecture H.265 dépend du navigateur : Safari et Chrome récents la gèrent, sinon le flux SD prend le relais.
-- La relecture synchronisée de plusieurs caméras est prévue pour une version ultérieure.
+## Feuille de route
+
+- Caméras de toutes marques (RTSP ou ONVIF générique, caméras déjà présentes dans Home Assistant).
+- Choix et réglage des moteurs IA depuis la page Réglages, avec reprise des intégrations existantes.
+- Assistant de premier démarrage, ajout automatique de la carte au tableau de bord.
+- Interface multilingue.
+- Relecture synchronisée de plusieurs caméras.
+
+## Structure du dépôt
+
+```
+repository.yaml            dépôt d'applications Home Assistant
+sentinel-vms/
+├── config.yaml            manifeste de l'application (version, accès, Ingress)
+├── Dockerfile             image : Python, FastAPI, FFmpeg
+├── CHANGELOG.md           journal des versions
+├── DOCS.md                documentation affichée dans Home Assistant
+└── app/
+    ├── main.py            API web
+    ├── engine.py          flux, enregistrement, détections, IA, coffre-fort
+    ├── ha.py              pont vers Home Assistant
+    ├── store.py           stockage SQLite
+    ├── index.html, assets/   interface web
+    └── lovelace/          carte du tableau de bord
+docs/                      visuels de cette page
+```
+
+Les visuels de cette page utilisent des images de démonstration.
+
+---
+
+<details>
+<summary><b>English summary</b></summary>
+
+**SENTINEL VMS** is a lightweight, professional video management system packaged as a Home Assistant app (add-on), for aarch64 and amd64. It offers instant live view (WebRTC via go2rtc, HLS fallback), PTZ control, continuous recording with second-accurate replay (½× to 16×, reverse, frame-by-frame), AI-analysed detections through any Home Assistant `ai_task` entity, a PIN-protected video vault that retention never purges, privacy masking, guest mode, a dashboard card with a visual editor, and layouts dedicated to desktop, tablet and phone. The interface is in French. Requirements: Home Assistant OS or Supervised; recommended: SSD storage, Imou or Reolink integration, go2rtc with WebRTC Camera.
+</details>
