@@ -4,6 +4,7 @@
 - Plus aucune caméra imposée à l'installation : une installation neuve démarre vide, avec un bouton « Ajouter une caméra ».
 - Plus de réglages par défaut propres à une installation (moteurs IA, entrée de la TV) : tout est choisi dans les Réglages ou par « Tout configurer ».
 - Textes et exemples rendus génériques.
+- Enregistrement continu : si une caméra ne répond plus, les nouvelles tentatives s'espacent (jusqu'à 10 min) au lieu de reprendre toutes les 15 s ; un seul message dans le journal, puis « rétabli » au retour de la caméra.
 
 ## 0.9.2
 - **Mode vigilance** : à la maison mais en alerte. Les caméras restent actives même quand vous êtes là, chaque détection est analysée par l'IA et notifiée. Bouton « Vigilance » dans Direct (avec bandeau tant qu'il est actif) et réglage dans Réglages → Automatisations.

@@ -327,7 +327,7 @@ async def reap_live():
 
 
 # ---------------------------------------------------------------- enregistrement continu
-async def start_recording(c):
+async def start_recording(c, quiet=False):
     if not ffmpeg_ok():
         return
     outdir = store.RECORDINGS / c["id"]
@@ -338,20 +338,41 @@ async def start_recording(c):
             "-segment_format", "mp4", "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
             str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")]
     await start_process("record:" + c["id"], args)
-    store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
+    if not quiet:
+        store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
+
+
+REC_RETRY = {}  # caméra → {"fails", "next", "started"} : nouvelles tentatives espacées si la caméra ne répond pas
 
 
 async def reconcile_recordings():
+    now_m = time.monotonic()
     for c in store.cameras():
         key = "record:" + c["id"]
         want = c["enabled"] and c["auto_record"] and store.configured(c) and not is_masked(c)
-        if want and not running(key):
+        r = REC_RETRY.setdefault(c["id"], {"fails": 0, "next": 0.0, "started": 0.0})
+        if want and running(key):
+            if r["fails"] and now_m - r["started"] > 120:
+                r["fails"] = 0
+                store.event("recording_started", f"Enregistrement continu rétabli : {c['name']}", c["id"])
+            continue
+        if want:
+            if r["started"]:  # il tournait et s'est arrêté
+                r["fails"] = r["fails"] + 1 if now_m - r["started"] < 120 else 0
+                r["started"] = 0.0
+                r["next"] = now_m + (min(600, 15 * 2 ** min(r["fails"], 6)) if r["fails"] else 0)
+                if r["fails"] == 1:
+                    store.event("recording_stopped", f"Enregistrement interrompu : {c['name']} ne répond pas, nouvelles tentatives espacées (jusqu'à 10 min)", c["id"])
+            if now_m < r["next"]:
+                continue
             try:
-                await start_recording(c)
+                await start_recording(c, quiet=r["fails"] > 0)
+                r["started"] = now_m
             except Exception as exc:
                 log.warning("Recording start failed for %s: %s", c["id"], type(exc).__name__)
-        elif not want and key in PROCESSES:
+        elif key in PROCESSES:
             await stop_process(key)
+            REC_RETRY.pop(c["id"], None)
 
 
 # ---------------------------------------------------------------- captures et clips
