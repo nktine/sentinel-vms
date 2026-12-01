@@ -580,6 +580,7 @@ $("#lightbox").addEventListener("click", async (e) => {
 const SRC = { local: "Archives SENTINEL", camera: "Carte SD de la caméra", nvr: "Enregistreur Imou" };
 async function openReplay() {
   fillCamSelect($("#rCam"), false);
+  if (S.settingsNvr === undefined) S.settingsNvr = await api("api/settings").then((x) => !!x.nvr?.ip).catch(() => false);
   if (S.replay.cam) $("#rCam").value = S.replay.cam; else S.replay.cam = $("#rCam").value;
   if (!S.replay.day) S.replay.day = ymd(new Date());
   S.replay.src = S.replay.src || "local";
@@ -593,6 +594,7 @@ function replayAt(cam, when) { S.replay.cam = cam; S.replay.day = ymd(when); S.r
 async function loadReplay() {
   if (!S.replay.cam) return;
   try { S.replay.data = await api(`api/replay?camera_id=${encodeURIComponent(S.replay.cam)}&day=${S.replay.day}`); } catch (e) { toast(e.message); S.replay.data = { segments: [], incidents: [] }; }
+  if (S.replay.src === "local" && !S.replay.data.segments.length && !S.replay.userSrc && S.settingsNvr) { S.replay.src = "nvr"; renderSrc(); }
   renderTimeline();
 }
 const dayStart = () => new Date(S.replay.day + "T00:00:00");
@@ -659,7 +661,7 @@ $("#timeline").addEventListener("click", (e) => {
   const r = $("#tlTrack").getBoundingClientRect(); const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
   seekTo(new Date(dayStart().getTime() + f * 864e5));
 });
-$("#rSrc").addEventListener("click", (e) => { const b = e.target.closest("[data-src]"); if (!b) return; S.replay.src = b.dataset.src; renderSrc(); renderTimeline(); });
+$("#rSrc").addEventListener("click", (e) => { const b = e.target.closest("[data-src]"); if (!b) return; S.replay.src = b.dataset.src; S.replay.userSrc = true; renderSrc(); renderTimeline(); });
 $("#rCam").addEventListener("change", () => { S.replay.cam = $("#rCam").value; loadReplay(); });
 $("#rDay").addEventListener("change", () => { S.replay.day = $("#rDay").value; loadReplay(); });
 const shiftDay = (n) => { const d = dayStart(); d.setDate(d.getDate() + n); S.replay.day = ymd(d); $("#rDay").value = S.replay.day; loadReplay(); };
