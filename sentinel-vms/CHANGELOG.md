@@ -1,5 +1,13 @@
 # Journal des modifications
 
+## 0.4.2
+- Relecture réparée : les archives passent par un point d'accès qui gère les plages d'octets et le segment en cours d'écriture ; les segments vides sont ignorés puis supprimés.
+- Fuseau horaire de l'hôte appliqué (noms des archives, jours, frise de relecture).
+- Clips de détection en HD par défaut (session HD locale réutilisée, repli automatique sur le flux léger), réglable dans Détection et IA.
+- Sirène manuelle de la caméra (double appui) dans le panneau de la caméra agrandie ; association automatique de l'entité siren.
+- Direct et carte : hls.js utilisé en priorité (Chrome annonçait une lecture HLS native qui échouait).
+- Carte Lovelace : bandeau des détections à largeur fixe, éléments masqués correctement.
+
 ## 0.4.1
 - Connexion à Home Assistant corrigée : le jeton du Supervisor est relu dans l'environnement s6 (pilotage, détections, IA et vie privée étaient inactifs).
 - Réglages guidés en 3 étapes par caméra (connexion, pilotage, options), réglages avancés repliés, test de connexion affiché sur place.

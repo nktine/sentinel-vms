@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.4.1 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.4.2 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -223,8 +223,8 @@ async function startStream(t, c, q) {
     if (t.q !== q || !t.el.isConnected) return;
     const hevc = /hevc|h265/.test(r.codec || "");
     const v = t.video;
-    if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = r.url; }
-    else if (window.Hls && Hls.isSupported()) {
+    // hls.js en priorité (Chrome annonce une lecture HLS native qui échoue sur ce type de flux)
+    if (window.Hls && Hls.isSupported()) {
       if (hevc && window.MediaSource && !MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L153.B0"')) {
         if (q === "hd" && c.sub_path) { toast(`${c.name} : H.265 non pris en charge ici, passage en SD`); t.starting = false; return startStream(t, c, "sd"); }
       }
@@ -235,7 +235,8 @@ async function startStream(t, c, q) {
         if (d.type === Hls.ErrorTypes.NETWORK_ERROR && (t.retries = (t.retries || 0) + 1) < 4) { setTimeout(() => h.startLoad(), 800); return; }
         streamError(t, c, "Flux vidéo indisponible");
       });
-    } else { streamError(t, c, "Lecture HLS non prise en charge par ce navigateur"); return; }
+    } else if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = r.url; }
+    else { streamError(t, c, "Lecture HLS non prise en charge par ce navigateur"); return; }
     v.onplaying = () => { hideState(t); t.retries = 0; };
     v.play().catch(() => {});
     t.ka = setInterval(() => post(`api/cameras/${encodeURIComponent(c.id)}/live/keepalive?quality=${q}`).catch(() => {}), 15000);
@@ -361,7 +362,8 @@ function renderSide() {
     <div class="owner"><h3>Actions</h3><div class="actions">
       <button class="btn" data-side="shot">${ICON.shot} Capture</button><button class="btn" data-side="rec">${ICON.rec} 30 s</button>
       <button class="btn" data-side="replay">${ICON.replay} Relecture</button>${S.dash.tv ? `<button class="btn" data-side="tv">${ICON.tv} TV</button>` : ""}
-      <button class="btn" data-side="mask">${ICON.eyeoff} Masquer</button><button class="btn" data-side="maint">Maintenance</button></div></div>
+      <button class="btn" data-side="mask">${ICON.eyeoff} Masquer</button><button class="btn" data-side="maint">Maintenance</button>
+      ${ctl.siren ? `<button class="btn danger" data-side="siren" style="grid-column:1/-1">${ICON.bolt} ${ctl.siren.state === "on" ? "Arrêter la sirène" : "Déclencher la sirène"}</button>` : ""}</div></div>
     ${nv ? `<div class="owner"><h3>Vision nocturne</h3><div class="pills">${nv.options.map((o) => `<button data-nv="${esc(o)}" class="${o === nv.state ? "on" : ""}">${esc(NV[String(o).toLowerCase()] || o)}</button>`).join("")}</div></div>` : ""}
     ${(ctl.switches || []).length ? `<div class="owner"><h3>Réglages Imou</h3><div class="toggles">${ctl.switches.map((s) => `<div class="tg"><span>${esc(s.name.replace(c.name, "").trim() || s.name)}</span><button class="switch ${s.state === "on" ? "on" : ""}" data-sw="${esc(s.entity_id)}" ${s.state === "unavailable" ? "disabled" : ""}></button></div>`).join("")}</div></div>` : ""}
     ${!c.ha?.prefix && !c.ptz ? `<div class="empty owner">Associez les entités Imou de Home Assistant à cette caméra (Réglages → Caméras) pour piloter l'orientation et les réglages.</div>` : ""}`;
@@ -383,6 +385,12 @@ document.addEventListener("click", async (e) => {
   if (a === "tv") showTv();
   if (a === "mask") mask(c);
   if (a === "maint") go("maintenance");
+  if (a === "siren") {
+    const ent = S.controls[c.id]?.siren?.entity_id; if (!ent) return;
+    const fire = async () => { try { const r = await post(`api/cameras/${encodeURIComponent(c.id)}/entity`, { entity_id: ent }); toast(r.state === "on" ? "Sirène déclenchée" : "Sirène arrêtée"); loadControls(c.id); } catch (er) { toast(er.message); } };
+    if (S.controls[c.id].siren.state === "on") return fire();
+    return armed(b, `${ICON.bolt} Touchez encore pour déclencher`, fire);
+  }
 });
 
 // ---------------------------------------------------------------- détections et raccourcis (direct)
@@ -652,7 +660,7 @@ const stateLabel = (s) => ({ home: "à la maison", not_home: "absent", on: "allu
 const step = (n, title, desc) => `<div class="step"><span class="num">${n}</span><div><h4>${title}</h4>${desc ? `<p>${desc}</p>` : ""}</div></div>`;
 
 function capsHtml(m) {
-  const caps = [["ptz", "Orientation", m && Object.values(m.ptz || {}).every(Boolean)], ["presets", "Positions", m?.presets], ["privacy", "Confidentialité", m?.privacy], ["motion", "Mouvement", m?.motion], ["night_vision", "Vision nocturne", m?.night_vision], ["storage", "Carte SD", m?.storage], ["reboot", "Redémarrage", m?.reboot], ["time_sync", "Heure", m?.time_sync]];
+  const caps = [["ptz", "Orientation", m && Object.values(m.ptz || {}).every(Boolean)], ["presets", "Positions", m?.presets], ["privacy", "Confidentialité", m?.privacy], ["motion", "Mouvement", m?.motion], ["siren", "Sirène", m?.siren], ["night_vision", "Vision nocturne", m?.night_vision], ["storage", "Carte SD", m?.storage], ["reboot", "Redémarrage", m?.reboot], ["time_sync", "Heure", m?.time_sync]];
   return caps.map(([, l, ok]) => `<span class="cap ${ok ? "ok" : ""}">${ok ? "✓" : "–"} ${l}</span>`).join("") + `<span class="cap ${m?.switches?.length ? "ok" : ""}">${m?.switches?.length || 0} réglages</span>`;
 }
 function cameraForm(c, i) {
@@ -683,7 +691,7 @@ function cameraForm(c, i) {
       ${fld("Mot-clé", "ha.prefix", c.ha.prefix)}${fld("Mouvement", "ha.motion", c.ha.motion)}${fld("Confidentialité", "ha.privacy", c.ha.privacy)}
       ${fld("PTZ haut", "ha.ptz.up", c.ha.ptz.up)}${fld("PTZ bas", "ha.ptz.down", c.ha.ptz.down)}${fld("PTZ gauche", "ha.ptz.left", c.ha.ptz.left)}${fld("PTZ droite", "ha.ptz.right", c.ha.ptz.right)}
       ${fld("Positions", "ha.presets", c.ha.presets)}${fld("Vision nocturne", "ha.night_vision", c.ha.night_vision)}${fld("Carte SD", "ha.storage", c.ha.storage)}${fld("État", "ha.status", c.ha.status)}
-      ${fld("Redémarrer", "ha.reboot", c.ha.reboot)}${fld("Heure", "ha.time_sync", c.ha.time_sync)}${fld("Réglages affichés", "ha.switches", list(c.ha.switches), { full: true, area: true })}
+      ${fld("Redémarrer", "ha.reboot", c.ha.reboot)}${fld("Heure", "ha.time_sync", c.ha.time_sync)}${fld("Sirène", "ha.siren", c.ha.siren || "")}${fld("Réglages affichés", "ha.switches", list(c.ha.switches), { full: true, area: true })}
     </div></details>
 
     ${step(3, "Options", "")}
@@ -714,6 +722,7 @@ function renderSettings() {
       ${radios("notify.mode", n.mode, [["absence_night_alert", "Absence, nuit ou alerte", "Recommandé."], ["always", "À chaque détection", "Beaucoup de notifications."], ["off", "Jamais", ""]])}
       ${multi("Téléphones à notifier", "notify.services", n.services, P.notify)}
       ${step(3, "Clips", "")}
+      ${radios("clip_quality", s.clip_quality || "hd", [["hd", "Clips en HD", "Pleine définition (recommandé)."], ["sd", "Clips légers", "Moins de stockage, image moins nette."]])}
       <div class="form">${fld("Durée d'un clip (secondes)", "clip_seconds", s.clip_seconds, { type: "number" })}${fld("Regrouper les mouvements espacés de moins de (secondes)", "incident_gap_seconds", s.incident_gap_seconds, { type: "number" })}${fld("Images envoyées à l'IA", "analysis.images", a.images, { type: "number", attrs: 'min="1" max="5"' })}</div>`;
   if (S.stab === "home") html = `${step(1, "Qui habite ici ?", "Sert à savoir si la maison est vide.")}
       ${multi("Occupants", "presence.people", p.people, P.people)}
@@ -751,7 +760,7 @@ function formData(f) {
 const list = (v) => (v || []).join(", ");
 const splitList = (v) => String(v || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 function applyMapping(f, m) {
-  ["prefix", "motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync"].forEach((k) => { f.elements["ha." + k].value = m[k] || ""; });
+  ["prefix", "motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren"].forEach((k) => { f.elements["ha." + k].value = m[k] || ""; });
   ["up", "down", "left", "right"].forEach((k) => { f.elements["ha.ptz." + k].value = (m.ptz || {})[k] || ""; });
   f.elements["ha.switches"].value = (m.switches || []).join(", ");
   const caps = $(".caps", f); if (caps) caps.innerHTML = capsHtml(m.prefix ? m : null);

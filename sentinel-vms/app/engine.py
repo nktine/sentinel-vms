@@ -227,21 +227,33 @@ async def capture_frames(c, count=3, spacing=1.5, hd=False):
     return [f.name for f in files if f.exists() and f.stat().st_size > 1000]
 
 
-async def record_clip(c, seconds):
+def _source_hd(c):
+    """Flux HD : la session HD locale si elle tourne déjà, sinon le flux principal RTSP."""
+    playlist = live_dir(c["id"], "hd") / "index.m3u8"
+    if running(f"live:{c['id']}:hd") and playlist.exists():
+        return ["-live_start_index", "-3", "-i", str(playlist)]
+    return ["-rtsp_transport", "tcp", "-i", rtsp_url(c)]
+
+
+async def record_clip(c, seconds, hd=None):
+    if hd is None:
+        hd = store.settings().get("clip_quality", "hd") == "hd"
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     target = store.EVENT_MEDIA / f"{c['id']}_{stamp}.mp4"
-    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *_source(c), "-map", "0:v:0", "-an",
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *(_source_hd(c) if hd else _source(c)), "-map", "0:v:0", "-an",
             "-c:v", "copy", "-t", str(seconds), "-movflags", "+faststart", "-y", str(target)]
-    codec = c.get("sub_codec") or c.get("codec")
+    codec = c.get("codec") if hd else (c.get("sub_codec") or c.get("codec"))
     if codec in ("hevc", "h265"):
         args[-2:-2] = ["-tag:v", "hvc1"]
     try:
-        await run(args, timeout=seconds + 20)
+        await run(args, timeout=seconds + 25)
     except asyncio.TimeoutError:
         pass
     if target.exists() and target.stat().st_size > 10000:
         return target.name
     target.unlink(missing_ok=True)
+    if hd:  # repli sur le flux léger si la caméra refuse une connexion HD de plus
+        return await record_clip(c, seconds, hd=False)
     return None
 
 
@@ -595,7 +607,8 @@ async def slow_loop():
                 cfg = store.settings()
                 cutoff = time.time() - int(cfg["retention_days"]) * 86400
                 for f in store.RECORDINGS.rglob("*.mp4"):
-                    if f.stat().st_mtime < cutoff:
+                    st = f.stat()
+                    if st.st_mtime < cutoff or (st.st_size == 0 and st.st_mtime < time.time() - 600):
                         f.unlink(missing_ok=True)
                 store.purge_incidents(int(cfg["incident_retention_days"]))
                 for f in (store.HA_MEDIA / "notifications").glob("*.jpg") if (store.HA_MEDIA / "notifications").exists() else []:

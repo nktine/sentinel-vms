@@ -11,7 +11,7 @@
  * La carte parle à SENTINEL par l'Ingress Home Assistant : il faut un compte administrateur.
  */
 (() => {
-  const VERSION = "0.4.0";
+  const VERSION = "0.4.2";
   const HLS_SRC = "https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js";
   const PALETTE = ["#5ff0ff", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa"];
   const CAT = { personne: "Personne", animal: "Animal", vehicule: "Véhicule", livraison: "Livraison", mouvement: "Mouvement", capture: "Capture", manuel: "Manuel", autre: "Autre" };
@@ -37,6 +37,7 @@
   }));
 
   const CSS = `
+  [hidden]{display:none!important}
   :host{--c1:#5ff0ff;--c2:#3d7bff;--bg:#0a1120;--glass:rgba(10,14,24,.62);--line:rgba(255,255,255,.09);--muted:#8a98ae;display:block}
   ha-card{display:block;overflow:hidden;border-radius:24px;background:radial-gradient(700px 300px at 90% -20%,rgba(61,123,255,.22),transparent 60%),linear-gradient(180deg,#0d1628,#080e1a);color:#e8eef8;border:1px solid var(--line);box-shadow:0 18px 40px rgba(0,0,0,.35)}
   svg{width:18px;height:18px;fill:currentColor}
@@ -63,7 +64,7 @@
   .btn.pri{background:linear-gradient(140deg,var(--c1),var(--c2));color:#04111c;border:0}
   .btn.dan{border-color:rgba(255,84,112,.45);color:#ffb3c0}.btn.armed{background:#ff5470;color:#fff;border-color:transparent}
   .sec{padding:14px 12px 0}.sec h4{margin:0 6px 8px;font:700 10.5px system-ui;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between}
-  .strip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(150px,1fr);gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+  .strip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(160px,230px);gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
   .ev{border-radius:14px;overflow:hidden;background:rgba(255,255,255,.04);border:1px solid var(--line);cursor:pointer}
   .ev .th{position:relative;aspect-ratio:16/9;background:#05080f center/cover}
   .ev .th:after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,transparent 40%,rgba(0,0,0,.75))}
@@ -222,8 +223,9 @@
       try {
         const r = await this._post(`api/cameras/${encodeURIComponent(cam.id)}/live?quality=${q}`);
         const url = this._base + r.url;
-        if (v.canPlayType("application/vnd.apple.mpegurl")) v.src = url;
-        else { const Hls = await loadHls(); const h = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2, maxBufferLength: 6, xhrSetup: (x) => { x.withCredentials = true; } }); h.loadSource(url); h.attachMedia(v); h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { h.destroy(); t.q = null; } }); if (video) t.mh = h; else t.hls = h; }
+        const Hls = await loadHls().catch(() => null);
+        if (!(Hls && Hls.isSupported()) && v.canPlayType("application/vnd.apple.mpegurl")) v.src = url;
+        else { const h = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2, maxBufferLength: 6, xhrSetup: (x) => { x.withCredentials = true; } }); h.loadSource(url); h.attachMedia(v); h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { h.destroy(); t.q = null; } }); if (video) t.mh = h; else t.hls = h; }
         v.onplaying = () => { const st = t.el.querySelector(".st"); if (!video && st.dataset.k !== "mask") st.hidden = true; };
         v.play().catch(() => {});
         const ka = setInterval(() => this._post(`api/cameras/${encodeURIComponent(cam.id)}/live/keepalive?quality=${q}`).catch(() => {}), 15000);

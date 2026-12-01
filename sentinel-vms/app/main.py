@@ -11,13 +11,19 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import engine, ha, store
 
-VERSION = "0.4.1"
+# Fuseau horaire du système hôte (s6-overlay ne le transmet pas toujours) : noms des archives, jours, frise.
+if ha.container_env("TZ") and not os.getenv("TZ"):
+    os.environ["TZ"] = ha.container_env("TZ")
+if hasattr(time, "tzset"):
+    time.tzset()
+
+VERSION = "0.4.2"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -113,9 +119,10 @@ class HAMap(BaseModel):
     status: str = ""
     reboot: str = ""
     time_sync: str = ""
+    siren: str = ""
     switches: list[str] = Field(default_factory=list, max_length=40)
 
-    @field_validator("motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync")
+    @field_validator("motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren")
     @classmethod
     def v(cls, x):
         return _entity_or_empty(x)
@@ -256,6 +263,7 @@ class SettingsModel(BaseModel):
     incident_retention_days: int = Field(default=30, ge=1, le=365)
     incident_gap_seconds: int = Field(default=90, ge=10, le=900)
     clip_seconds: int = Field(default=20, ge=5, le=120)
+    clip_quality: Literal["hd", "sd"] = "hd"
     sd_alert_percent: int = Field(default=85, ge=50, le=100)
     analysis: AnalysisCfg = AnalysisCfg()
     presence: PresenceCfg = PresenceCfg()
@@ -537,6 +545,7 @@ async def controls(camera_id: str):
         "switches": [] if guest else [
             {"entity_id": e, "name": ha.friendly(e), "state": ha.value(e, "unavailable")} for e in m["switches"]],
         "privacy": {"entity_id": m["privacy"], "masked": engine.is_masked(c)},
+        "siren": None if guest or not m.get("siren") else {"entity_id": m["siren"], "state": ha.value(m["siren"], "unavailable")},
         "motion": motion_info(c),
         "guest": guest,
     }
@@ -544,7 +553,7 @@ async def controls(camera_id: str):
 
 def _camera_entities(c):
     m = c["ha_map"]
-    return {m["presets"], m["night_vision"], m["privacy"], *m["switches"], *m["ptz"].values()} - {""}
+    return {m["presets"], m["night_vision"], m["privacy"], m.get("siren", ""), *m["switches"], *m["ptz"].values()} - {""}
 
 
 @app.post("/api/cameras/{camera_id}/ptz")
@@ -746,9 +755,11 @@ def _segments(camera_id):
         if not start:
             continue
         st = f.stat()
+        if st.st_size < 50000:
+            continue
         end = max(start.timestamp() + 1, min(st.st_mtime, start.timestamp() + 300))
         out.append({"name": f.name, "start": start.isoformat(), "end": datetime.fromtimestamp(end, start.tzinfo).isoformat(),
-                    "size": st.st_size, "url": f"media/recordings/{camera_id}/{f.name}"})
+                    "size": st.st_size, "url": f"api/replay/file/{camera_id}/{f.name}"})
     return out
 
 
@@ -764,6 +775,49 @@ def replay(camera_id: str, day: str):
              "level": i["level"], "summary": i["summary"]}
             for i in store.incidents(camera_id=camera_id, day_start=start, day_end=end, limit=2000)]
     return {"day": day, "camera_id": camera_id, "segments": segs, "incidents": incs}
+
+
+@app.get("/api/replay/file/{camera_id}/{filename}")
+def replay_file(camera_id: str, filename: str, request: Request):
+    """Sert une archive avec prise en charge des plages d'octets ; un segment encore en cours d'écriture
+    est servi jusqu'à sa taille au moment de la demande (sinon le navigateur refuse la lecture)."""
+    owner_only()
+    if camera_id not in {c["id"] for c in store.cameras()} or Path(filename).name != filename or not filename.endswith(".mp4"):
+        raise HTTPException(400, "Archive invalide")
+    folder = (store.RECORDINGS / camera_id).resolve()
+    target = (folder / filename).resolve()
+    if target.parent != folder or not target.is_file():
+        raise HTTPException(404, "Archive introuvable")
+    size = target.stat().st_size
+    start, end = 0, size - 1
+    rng = request.headers.get("range", "")
+    m = re.match(r"bytes=(\d*)-(\d*)", rng)
+    if m:
+        if m.group(1):
+            start = int(m.group(1))
+            if m.group(2):
+                end = min(int(m.group(2)), size - 1)
+        elif m.group(2):
+            start = max(0, size - int(m.group(2)))
+    if start > end:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    length = end - start + 1
+
+    def chunks():
+        with open(target, "rb") as fh:
+            fh.seek(start)
+            left = length
+            while left > 0:
+                data = fh.read(min(1 << 20, left))
+                if not data:
+                    break
+                left -= len(data)
+                yield data
+
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(length), "Cache-Control": "no-store"}
+    if m:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(chunks(), status_code=206 if m else 200, media_type="video/mp4", headers=headers)
 
 
 @app.get("/api/replay/locate")
@@ -836,7 +890,7 @@ async def ha_discover(prefix: str):
     return await ha.discover(prefix)
 
 
-CAPS = [("ptz", "Orientation"), ("presets", "Positions"), ("privacy", "Confidentialité"), ("motion", "Mouvement"),
+CAPS = [("ptz", "Orientation"), ("presets", "Positions"), ("privacy", "Confidentialité"), ("motion", "Mouvement"), ("siren", "Sirène"),
         ("night_vision", "Vision nocturne"), ("storage", "Carte SD"), ("reboot", "Redémarrage"), ("time_sync", "Heure")]
 
 
