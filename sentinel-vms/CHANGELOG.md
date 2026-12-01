@@ -1,5 +1,14 @@
 # Journal des modifications
 
+## 0.7.0 — Caméras Reolink
+- Caméras Reolink reconnues dans Home Assistant (intégration Reolink) : orientation, arrêt PTZ, point de garde, confidentialité, détection personne, sirène, mode jour / nuit, infrarouge, suivi automatique, enregistrement carte SD, redémarrage et heure associés automatiquement.
+- Orientation Reolink : la flèche lance le mouvement et SENTINEL envoie « arrêt PTZ » (au relâchement en maintien, après un court déplacement sinon).
+- « Point de garde » proposé dans les positions.
+- Chemins RTSP Reolink (H.264, flux principal et secondaire) remplis automatiquement à l'association.
+- Caméra utilisable sans mot de passe dans SENTINEL quand elle passe par un flux go2rtc (le mot de passe reste dans go2rtc.yaml).
+- Relecture : message clair pour la carte SD Reolink (pas de relecture RTSP), les archives SENTINEL restent disponibles.
+- Interrupteurs Reolink sans intérêt masqués (e-mail, FTP, notifications de l'appli).
+
 ## 0.6.0 — Relecture professionnelle
 - Recherche par date et heure à la seconde (bouton Aller, Entrée), jour précédent / suivant.
 - Barre de lecture : lecture / pause, ±10 s, ±30 s, image par image, lecture arrière, vitesses ½× à 16×, événement précédent / suivant, capture de l'image affichée, téléchargement de l'archive, plein écran.

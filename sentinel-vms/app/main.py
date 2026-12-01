@@ -110,6 +110,7 @@ class PTZMap(BaseModel):
 
 class HAMap(BaseModel):
     prefix: str = Field(default="", max_length=80)
+    brand: Literal["", "imou", "reolink"] = ""
     motion: str = ""
     privacy: str = ""
     ptz: PTZMap = PTZMap()
@@ -120,9 +121,12 @@ class HAMap(BaseModel):
     reboot: str = ""
     time_sync: str = ""
     siren: str = ""
+    ptz_stop: str = ""
+    guard: str = ""
     switches: list[str] = Field(default_factory=list, max_length=40)
 
-    @field_validator("motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren")
+    @field_validator("motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync", "siren",
+                     "ptz_stop", "guard")
     @classmethod
     def v(cls, x):
         return _entity_or_empty(x)
@@ -358,6 +362,7 @@ def public_camera(c):
         "ptz": all(c["ha_map"]["ptz"].values()),
         "go2rtc": {"hd": c.get("go2rtc_hd") or "", "sd": c.get("go2rtc_sd") or ""},
         "nvr_channel": int(c.get("nvr_channel") or 0),
+        "brand": "reolink" if store.is_reolink(c) else "imou",
     })
     return out
 
@@ -498,7 +503,7 @@ async def test_camera(camera_id: str):
     owner_only()
     c = cam_or_404(camera_id)
     if not store.configured(c):
-        raise HTTPException(400, "Renseignez l'adresse, l'identifiant et le mot de passe avant le test.")
+        raise HTTPException(400, "Renseignez l'adresse, l'identifiant et le mot de passe (ou un flux go2rtc) avant le test.")
     if not engine.ffmpeg_ok():
         raise HTTPException(503, "FFmpeg / ffprobe n'est pas installé.")
     try:
@@ -573,7 +578,8 @@ async def controls(camera_id: str):
 
 def _camera_entities(c):
     m = c["ha_map"]
-    return {m["presets"], m["night_vision"], m["privacy"], m.get("siren", ""), *m["switches"], *m["ptz"].values()} - {""}
+    return {m["presets"], m["night_vision"], m["privacy"], m.get("siren", ""), m.get("ptz_stop", ""), m.get("guard", ""),
+            *m["switches"], *m["ptz"].values()} - {""}
 
 
 @app.post("/api/cameras/{camera_id}/ptz")
@@ -582,7 +588,14 @@ async def ptz(camera_id: str, cmd: PTZCommand):
     ent = c["ha_map"]["ptz"].get(cmd.direction)
     if not ent:
         raise HTTPException(400, "Orientation non configurée pour cette caméra.")
+    stop = c["ha_map"].get("ptz_stop")
     try:
+        if stop:
+            # Reolink : la flèche lance un mouvement continu, interrompu par « arrêt PTZ »
+            await ha.call("button", "press", {"entity_id": ent})
+            await asyncio.sleep(0.4 * cmd.steps)
+            await ha.call("button", "press", {"entity_id": stop})
+            return {"ok": True}
         for i in range(cmd.steps):
             await ha.call(ent.split(".", 1)[0], "press" if ent.startswith("button.") else "turn_on", {"entity_id": ent})
             if i < cmd.steps - 1:
@@ -592,10 +605,31 @@ async def ptz(camera_id: str, cmd: PTZCommand):
     return {"ok": True}
 
 
+@app.post("/api/cameras/{camera_id}/ptz/stop")
+async def ptz_stop(camera_id: str):
+    c = cam_or_404(camera_id)
+    stop = c["ha_map"].get("ptz_stop")
+    if stop:
+        try:
+            await ha.call("button", "press", {"entity_id": stop})
+        except ha.HAError as exc:
+            ha_error(exc)
+    return {"ok": True}
+
+
+GUARD = "Point de garde"
+
+
 @app.post("/api/cameras/{camera_id}/preset")
 async def preset(camera_id: str, opt: Option):
     c = cam_or_404(camera_id)
     ent = c["ha_map"]["presets"]
+    if opt.option == GUARD and c["ha_map"].get("guard"):
+        try:
+            await ha.call("button", "press", {"entity_id": c["ha_map"]["guard"]})
+        except ha.HAError as exc:
+            ha_error(exc)
+        return {"ok": True}
     if not ent:
         raise HTTPException(400, "Positions non configurées.")
     try:
@@ -1000,7 +1034,7 @@ def _words(text):
 
 @app.get("/api/setup/devices")
 async def setup_devices():
-    """Appareils Imou de Home Assistant, avec leur correspondance et la caméra SENTINEL la plus probable."""
+    """Caméras Imou et Reolink de Home Assistant, avec leur correspondance et la caméra SENTINEL la plus probable."""
     owner_only()
     if not ha.available():
         raise HTTPException(503, "Home Assistant n'est pas connecté à SENTINEL.")
@@ -1012,7 +1046,7 @@ async def setup_devices():
         m = ha.mapping_for(d)
         words = _words(d["name"]) | _words(d["keyword"])
         guess = next((c["id"] for c in cams if words & (_words(c["name"]) | _words(c["location"]))), "")
-        out.append({"id": d["id"], "name": d["name"], "keyword": d["keyword"], "mapping": m,
+        out.append({"id": d["id"], "name": d["name"], "keyword": d["keyword"], "brand": d.get("brand", "imou"), "mapping": m,
                     "capabilities": capabilities(m), "camera_guess": guess})
     return out
 

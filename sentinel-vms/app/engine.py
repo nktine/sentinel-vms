@@ -75,6 +75,9 @@ def capture_url(c, hd=True):
 
 def playback_urls(c, source, at, hevc_ok=True):
     """Variantes d'URL de relecture Dahua/Imou (carte SD de la caméra ou enregistreur), de la plus courante à la plus rare."""
+    if store.is_reolink(c) and (source == "camera" or not int(c.get("nvr_channel") or 0)):
+        raise RuntimeError("Les caméras Reolink ne proposent pas la relecture RTSP de leur carte SD : utilisez les "
+                           "archives SENTINEL (activez l'enregistrement continu de la caméra).")
     local = at.astimezone(local_tz())
     start = local.strftime("%Y_%m_%d_%H_%M_%S")
     end = (local + timedelta(hours=3)).strftime("%Y_%m_%d_%H_%M_%S")
@@ -212,10 +215,19 @@ async def run(args, timeout, with_err=False):
     return (proc.returncode, out, err or b"") if with_err else (proc.returncode, out)
 
 
+def probe_url(c, sub=False):
+    """Sans mot de passe enregistré (caméra via go2rtc), on interroge le relais."""
+    if c.get("password") or not (c.get("go2rtc_sd") if sub else c.get("go2rtc_hd")):
+        return rtsp_url(c, sub)
+    g = store.settings()["go2rtc"]
+    name = c.get("go2rtc_sd") if sub else c.get("go2rtc_hd")
+    return g["rtsp_base"].rstrip("/") + "/" + quote(name)
+
+
 async def probe(c, sub=False, timeout=8):
     rc, out = await run(["ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
                          "-show_entries", "stream=codec_name,width,height", "-of", "json",
-                         "-i", rtsp_url(c, sub)], timeout)
+                         "-i", probe_url(c, sub)], timeout)
     if rc != 0:
         return None
     stream = (json.loads(out.decode("utf-8", "replace")).get("streams") or [{}])[0]
@@ -276,7 +288,10 @@ def connection_hint(c):
         return "Le port 37777 est celui de l'appli Imou : le flux vidéo utilise le port RTSP 554 (Réglages → Caméras)."
     ent = c["ha_map"].get("privacy")
     if ent and ha.value(ent) == "on":
-        return "La caméra est en mode confidentialité Imou : levez le masque pour voir l'image."
+        return "La caméra est en mode confidentialité : levez le masque pour voir l'image."
+    if store.is_reolink(c):
+        return ("La caméra Reolink ne répond pas en RTSP. Vérifiez son adresse IP, son mot de passe (dans go2rtc.yaml "
+                "si elle passe par go2rtc) et que le RTSP est activé (appli Reolink → Réglages → Réseau → Avancé → Ports).")
     return ("La caméra ne répond pas en RTSP. Vérifiez l'adresse IP, le code de sécurité Imou "
             "(mot de passe) et que la caméra est allumée.")
 
