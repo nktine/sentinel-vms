@@ -21,6 +21,7 @@ LIVE_IDLE_SECONDS = 45
 LOCK = asyncio.Lock()
 MOTION = {}              # caméra → {"state": "on"/"off", "incident": id, "busy": bool}
 PRIVACY_OVERRIDE = {}    # caméra → état de la règle au moment où l'utilisateur a levé le masque
+PRIVACY_SEEN = {}        # caméra → dernier état de vie privée connu de SENTINEL (pour repérer un changement manuel)
 CATEGORIES = ["personne", "animal", "vehicule", "livraison", "mouvement", "capture", "manuel", "autre"]
 LEVELS = ["info", "attention", "alerte"]
 
@@ -426,6 +427,8 @@ def presence_context(cfg):
 
 
 def should_analyse(cfg, ctx):
+    if cfg.get("vigilance"):
+        return True
     mode = cfg["analysis"]["mode"]
     if mode == "always":
         return True
@@ -544,10 +547,10 @@ async def notify(incident_id, ctx):
     mode = cfg["notify"]["mode"]
     services = [s for s in cfg["notify"]["services"] if ha.valid_entity(s, {"notify"})]
     inc = store.incident(incident_id)
-    if mode == "off" or not services or not inc:
+    if (mode == "off" and not cfg.get("vigilance")) or not services or not inc:
         return
     level = inc["level"]
-    if mode != "always" and not (ctx["absent"] or ctx["night"] or level == "alerte"):
+    if mode != "always" and not cfg.get("vigilance") and not (ctx["absent"] or ctx["night"] or level == "alerte"):
         return
     c = store.camera(inc["camera_id"]) or {"name": inc["camera_id"]}
     a = inc.get("analysis") or {}
@@ -652,6 +655,8 @@ def privacy_rule(cfg):
     charge, soleil couché, TV éteinte depuis N minutes) : la caméra surveille alors pendant le sommeil."""
     p = cfg["privacy"]
     ctx = presence_context(cfg)
+    if cfg.get("vigilance"):
+        return False  # mode vigilance : les caméras surveillent même quand on est là
     if not ctx["people_known"]:
         return None
     night_ent = p.get("night_entity") or ""
@@ -705,21 +710,32 @@ async def set_privacy(c, masked):
 
 async def apply_privacy():
     cfg = store.settings()
-    if not cfg["privacy"]["auto"]:
+    vig = bool(cfg.get("vigilance"))
+    if not cfg["privacy"]["auto"] and not vig:
         return
     want = privacy_rule(cfg)
     if want is None:
         return
+    targets = cfg["privacy"]["cameras"] or ([c["id"] for c in store.cameras() if c["ha_map"].get("privacy")] if vig else [])
     for c in store.cameras():
-        if c["id"] not in cfg["privacy"]["cameras"]:
+        if c["id"] not in targets:
+            continue
+        cur = is_masked(c)
+        seen = PRIVACY_SEEN.get(c["id"])
+        PRIVACY_SEEN[c["id"]] = cur
+        if seen is not None and cur != seen and cur != want and c["id"] not in PRIVACY_OVERRIDE:
+            # changé à la main (interrupteur, appli de la caméra…) : on respecte ce choix jusqu'au prochain changement de situation
+            PRIVACY_OVERRIDE[c["id"]] = want
+            store.event("privacy_manual", f"Vie privée changée à la main : {c['name']} (respectée jusqu'au prochain changement de situation)", c["id"])
             continue
         if c["id"] in PRIVACY_OVERRIDE:
             if PRIVACY_OVERRIDE[c["id"]] == want:
-                continue  # l'utilisateur a levé le masque, on attend un changement de situation
+                continue  # l'utilisateur a choisi, on attend un changement de situation
             PRIVACY_OVERRIDE.pop(c["id"], None)
-        if is_masked(c) != want:
+        if cur != want:
             try:
                 await set_privacy(c, want)
+                PRIVACY_SEEN[c["id"]] = want
             except ha.HAError as exc:
                 log.warning("Vie privée %s : %s", c["id"], exc)
 

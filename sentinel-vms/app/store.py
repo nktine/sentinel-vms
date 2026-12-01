@@ -89,6 +89,8 @@ DEFAULT_SETTINGS = {
     },
     # automatismes gérés par SENTINEL (à la place des automatisations Home Assistant équivalentes)
     "automations": {"detection": True, "night_reset": False},
+    # mode vigilance : à la maison, caméras actives, analyse et notification à chaque détection
+    "vigilance": False,
 }
 
 
