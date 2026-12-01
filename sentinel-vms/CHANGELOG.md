@@ -1,5 +1,9 @@
 # Journal des modifications
 
+## 0.9.2
+- **Mode vigilance** : à la maison mais en alerte. Les caméras restent actives même quand vous êtes là, chaque détection est analysée par l'IA et notifiée. Bouton « Vigilance » dans Direct (avec bandeau tant qu'il est actif) et réglage dans Réglages → Automatisations.
+- **Vie privée** : un changement fait à la main (interrupteur « Confidentialité », appli de la caméra) est respecté jusqu'au prochain changement de situation, au lieu d'être annulé dans les 15 secondes.
+
 ## 0.9.1
 - Direct : en caméra seule (filtre sur une caméra ou « Seule »), l'image disparaissait sur PC et tablette. Corrigé : la caméra s'affiche en grand, au format 16:9, à la hauteur de l'écran.
 - Automatisations : sans automatisation Home Assistant équivalente, SENTINEL indique qu'il s'en charge seul (rien à créer) ; bouton « Créer l'interrupteur » qui ajoute l'entrée « Mode nuit caméra » dans Home Assistant et l'associe.

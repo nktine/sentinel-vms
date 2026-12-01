@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.9.1 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.9.2 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -70,6 +70,7 @@ function go(view) {
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === view));
   $("#heading").textContent = TITLES[view];
   $("#livePill").classList.toggle("hidden", view !== "live");
+  $("#vigBtn").classList.toggle("hidden", view !== "live");
   $("#qualitySeg").classList.toggle("hidden", view !== "live");
   $("#layoutSeg").classList.toggle("hidden", view !== "live");
   $("#camFilter").classList.toggle("hidden", view !== "live");
@@ -94,6 +95,7 @@ async function refresh() {
     $("#haDot").classList.toggle("on", d.home_assistant);
     $("#version").textContent = d.version;
     $("#tvBtn").classList.add("hidden");
+    $("#vigBtn").classList.toggle("on", !!d.vigilance); $("#vigBar").classList.toggle("hidden", !d.vigilance);
     renderFilter();
     if (S.view === "live") { first ? renderLive() : updateLive(); renderRecent(); renderShortcuts(); }
     const todo = [];
@@ -1143,7 +1145,9 @@ function renderSettings() {
         ${xs.map((x) => `<div class="harow"><span class="pill ${x.on ? "good" : ""}">${x.on ? "Active" : "En pause"}</span><span class="han">${esc(x.name)}${x.role === "clips" ? '<small>clips utilisés par d\'autres cartes : à garder si besoin</small>' : ""}</span><button type="button" class="btn" data-hatoggle="${esc(x.entity_id)}" data-enable="${x.on ? "" : "1"}">${x.on ? "Mettre en pause" : "Réactiver"}</button></div>`).join("")}</div>`; };
     const amode = { always: "à chaque détection", absence_or_night: "en absence, la nuit ou alarme armée", off: "jamais" }[s.analysis.mode];
     const nmode = { always: "à chaque détection", absence_night_alert: "en absence, la nuit ou sur alerte", off: "jamais" }[s.notify.mode];
-    html = `<p class="muted">SENTINEL peut assurer lui-même ces automatismes, avec vos réglages. Si la même automatisation existe dans Home Assistant, mettez-la en pause pour éviter les doublons (elle reste réactivable ici).</p>
+    html = `<div class="autocard vigcard">${step("🛡", "Mode vigilance", "À la maison mais en alerte : les caméras restent actives même si vous êtes là, chaque détection est analysée par l'IA et vous êtes notifié à chaque fois. Aussi disponible d'un toucher dans Direct (bouton Vigilance).")}
+        <div class="opts">${toggle("Vigilance active", "Désactivez-la quand vous n'en avez plus besoin : la vie privée reprend alors son cours normal.", "vigilance", !!s.vigilance)}</div></div>
+      <p class="muted">SENTINEL peut assurer lui-même ces automatismes, avec vos réglages. Si la même automatisation existe dans Home Assistant, mettez-la en pause pour éviter les doublons (elle reste réactivable ici).</p>
       <div class="autocard">${step("📷", "Détection, analyse IA et notification", `Sur chaque mouvement : images et clip, analyse IA ${esc(amode)}, notification ${esc(nmode)}.`)}
         <div class="opts">${toggle("Assurée par SENTINEL", "Analyse et notification des détections des caméras.", "automations.detection", au.detection)}</div>
         <div class="foot" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn" data-stabgo="detection">Régler l'IA et les notifications</button></div>
@@ -1315,6 +1319,12 @@ document.addEventListener("click", (e) => {
   const f = e.target.closest("[data-filter]"); if (f) { S.filter = f.dataset.filter; S.solo = false; if (f.dataset.filter !== "all") S.sel = f.dataset.filter; localStorage.setItem("sentinel.filter", S.filter); renderFilter(); renderLive(); }
 });
 $("#tvBtn").addEventListener("click", showTv);
+async function setVigilance(on) {
+  try { await post("api/vigilance", { on }); toast(on ? "Mode vigilance activé : notification à chaque détection" : "Mode vigilance désactivé"); if (S.settings) S.settings.vigilance = on; await refresh(); if (S.view === "settings") renderSettings(); }
+  catch (e) { toast(e.message); }
+}
+$("#vigBtn").addEventListener("click", () => setVigilance(!S.dash?.vigilance));
+$("#vigBar").addEventListener("click", (e) => { if (e.target.closest("[data-vig]")) setVigilance(false); });
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || inField(e)) return;
   if ($("#modal")) { if (e.key === "Escape") closeModal(); return; }

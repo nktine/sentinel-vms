@@ -25,7 +25,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -307,6 +307,7 @@ class SettingsModel(BaseModel):
     go2rtc: Go2rtcCfg = Go2rtcCfg()
     nvr: NvrCfg = NvrCfg()
     automations: AutomationsCfg = AutomationsCfg()
+    vigilance: bool = False
 
     @field_validator("shortcuts")
     @classmethod
@@ -488,7 +489,7 @@ async def dashboard():
             "cameras": [public_camera(c) for c in store.cameras()],
             "incidents": [] if guest else recent,
             "shortcuts": [] if guest else [shortcut_info(e) for e in cfg["shortcuts"]],
-            "tv": bool(cfg["tv"]["remote"]), "server_time": store.now()}
+            "tv": bool(cfg["tv"]["remote"]), "server_time": store.now(), "vigilance": bool(cfg.get("vigilance"))}
 
 
 # ---------------------------------------------------------------- caméras
@@ -1076,6 +1077,25 @@ async def replay_activity(camera_id: str, day: str):
             spans.append([on_at, stop.isoformat(timespec="seconds")])
         out["lanes"][kind] = spans
     return out
+
+
+# ---------------------------------------------------------------- mode vigilance
+class Vigilance(BaseModel):
+    on: bool
+
+
+@app.post("/api/vigilance")
+async def vigilance(body: Vigilance):
+    """À la maison mais en alerte : caméras actives, analyse et notification à chaque détection."""
+    owner_only()
+    cfg = store.settings()
+    cfg["vigilance"] = body.on
+    store.save_settings(cfg)
+    engine.PRIVACY_OVERRIDE.clear()
+    store.event("vigilance", "Mode vigilance " + ("activé : caméras actives, notifications à chaque détection" if body.on else "désactivé"))
+    if ha.available():
+        await engine.apply_privacy()
+    return {"ok": True, "vigilance": body.on}
 
 
 # ---------------------------------------------------------------- automatisations Home Assistant en double
