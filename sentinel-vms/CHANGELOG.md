@@ -1,5 +1,13 @@
 # Journal des modifications
 
+## 0.6.0 — Relecture professionnelle
+- Recherche par date et heure à la seconde (bouton Aller, Entrée), jour précédent / suivant.
+- Barre de lecture : lecture / pause, ±10 s, ±30 s, image par image, lecture arrière, vitesses ½× à 16×, événement précédent / suivant, capture de l'image affichée, téléchargement de l'archive, plein écran.
+- Frise zoomable (24 h, 6 h, 1 h, 15 min), molette pour zoomer, glisser pour se déplacer, heure au survol, suivi automatique pendant la lecture.
+- Liste des événements du jour à côté de la vidéo (clic : lecture 5 s avant ; double-clic : visionneuse).
+- Changement de caméra ou de source en gardant le même instant.
+- Raccourcis : Espace / K pause, J arrière, L avant (accélère), , . image par image, ← → ±10 s, Maj + ← → événements, F plein écran.
+
 ## 0.5.4
 - Navigateurs sans H.265 (PC Windows / Linux) : la relecture de l'enregistreur prend d'abord le flux secondaire, sinon convertit en H.264 720p ; le direct HD en H.265 bascule sur le flux léger, et un flux léger en H.265 est converti par go2rtc.
 

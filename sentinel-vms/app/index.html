@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=0.5.4">
+<link rel="stylesheet" href="assets/style.css?v=0.6.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -69,14 +69,47 @@
 
     <section id="view-replay" class="view hidden">
       <div class="filters">
-        <select id="rCam"></select>
+        <select id="rCam" aria-label="Caméra"></select>
         <div class="seg" id="rSrc" role="group" aria-label="Source"></div>
-        <button class="icon-btn" id="rPrev" title="Jour précédent">‹</button><input type="date" id="rDay"><button class="icon-btn" id="rNext" title="Jour suivant">›</button>
-        <span class="spacer"></span><span class="muted" id="rInfo"></span>
+        <span class="spacer"></span>
+        <div class="when"><button class="icon-btn" id="rPrev" title="Jour précédent">‹</button><input type="date" id="rDay" aria-label="Jour"><button class="icon-btn" id="rNext" title="Jour suivant">›</button>
+        <input type="time" id="rTime" step="1" aria-label="Heure"><button class="btn primary" id="rGo">Aller</button></div>
       </div>
-      <div class="replay-stage"><video id="rVideo" controls playsinline muted></video><div class="replay-empty" id="rEmpty">Choisissez un instant sur la frise.</div><div class="replay-clock" id="rClock"></div></div>
-      <div class="timeline" id="timeline"><div class="tl-track" id="tlTrack"></div><div class="tl-hours" id="tlHours"></div><div class="tl-cursor" id="tlCursor"></div></div>
-      <div class="legend"><span><i class="seg-rec"></i>Enregistrement continu</span><span><i class="lv-info"></i>Info</span><span><i class="lv-attention"></i>Attention</span><span><i class="lv-alerte"></i>Alerte</span><span class="muted">← → : ±10 s · Maj + ← → : événement précédent / suivant</span></div>
+      <div class="replay-grid">
+        <div class="replay-main">
+          <div class="replay-stage" id="rStage"><video id="rVideo" playsinline muted></video><div class="replay-empty" id="rEmpty">Choisissez une date et une heure, ou touchez la frise.</div>
+            <div class="replay-clock"><b id="rClock">--:--:--</b><span id="rDate"></span></div><span class="chip rspeed hidden" id="rSpeedBadge"></span></div>
+          <div class="transport" id="transport">
+            <div class="tgroup">
+              <button class="tbtn" data-t="prevEvt" title="Événement précédent (Maj + ←)">⏮</button>
+              <button class="tbtn" data-t="back30" title="−30 s">−30</button>
+              <button class="tbtn" data-t="back10" title="−10 s (←)">−10</button>
+              <button class="tbtn" data-t="frameBack" title="Image précédente (,)">‹|</button>
+              <button class="tbtn" data-t="rev" title="Lecture arrière (J)">◀</button>
+              <button class="tbtn play" data-t="play" title="Lecture / pause (Espace, K)">▶</button>
+              <button class="tbtn" data-t="frameFwd" title="Image suivante (.)">|›</button>
+              <button class="tbtn" data-t="fwd10" title="+10 s (→)">+10</button>
+              <button class="tbtn" data-t="fwd30" title="+30 s">+30</button>
+              <button class="tbtn" data-t="nextEvt" title="Événement suivant (Maj + →)">⏭</button>
+            </div>
+            <div class="seg" id="rSpeed" role="group" aria-label="Vitesse"></div>
+            <span class="spacer"></span>
+            <div class="tgroup">
+              <button class="tbtn" data-t="shot" title="Enregistrer l'image affichée">📷</button>
+              <button class="tbtn" data-t="dl" title="Télécharger cette archive">⬇</button>
+              <button class="tbtn" data-t="full" title="Plein écran (F)">⛶</button>
+            </div>
+          </div>
+          <div class="tl-bar">
+            <div class="seg" id="rZoom" role="group" aria-label="Échelle"></div>
+            <span class="muted tl-range" id="rRange"></span>
+            <span class="spacer"></span><span class="muted" id="rInfo"></span>
+          </div>
+          <div class="timeline" id="timeline"><div class="tl-track" id="tlTrack"></div><div class="tl-hours" id="tlHours"></div><div class="tl-cursor" id="tlCursor"></div><div class="tl-hover hidden" id="tlHover"></div></div>
+          <div class="legend"><span><i class="seg-rec"></i>Enregistré</span><span><i class="lv-info"></i>Info</span><span><i class="lv-attention"></i>Attention</span><span><i class="lv-alerte"></i>Alerte</span><span class="muted">Molette sur la frise : zoom · glisser : se déplacer · Espace lecture · J/K/L arrière/pause/avant · , . image par image</span></div>
+        </div>
+        <aside class="replay-side panel"><h3>Événements du jour</h3><div class="evlist" id="rEvents"></div></aside>
+      </div>
     </section>
 
     <section id="view-maintenance" class="view hidden">
@@ -97,7 +130,7 @@
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=0.5.4"></script>
+<script src="assets/app.js?v=0.6.0"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

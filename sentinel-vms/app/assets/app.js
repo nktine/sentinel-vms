@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.5.4 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.6.0 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -29,7 +29,7 @@ const ICON = {
 const S = {
   view: "live", quality: localStorage.getItem("sentinel.quality") || "auto", filter: localStorage.getItem("sentinel.filter") || "all",
   sel: localStorage.getItem("sentinel.sel") || null, solo: !!localStorage.getItem("sentinel.solo"), dash: null, tiles: new Map(), controls: {}, events: [], lb: -1, lbMode: "image", lbImg: 0,
-  settings: null, stab: "cameras", replay: { cam: "", day: "", data: null, seg: -1 }, guest: false,
+  settings: null, stab: "cameras", replay: { cam: "", day: "", data: null, seg: -1, speed: 1, view: null }, guest: false,
 };
 
 // ---------------------------------------------------------------- outils
@@ -74,6 +74,7 @@ function go(view) {
   $("#layoutSeg").classList.toggle("hidden", view !== "live");
   $("#camFilter").classList.toggle("hidden", view !== "live");
   if (view !== "live") stopAllStreams(); else renderLive();
+  if (view !== "replay" && S.replay.data) { stopReverse(); $("#rVideo").pause(); if (S.replay.remote) post(`api/replay/remote/stop?camera_id=${encodeURIComponent(S.replay.cam)}`).catch(() => {}); clearInterval(S.replay.ka); }
   if (view === "events") loadEvents();
   if (view === "replay") openReplay();
   if (view === "maintenance") loadMaintenance();
@@ -586,107 +587,249 @@ $("#lightbox").addEventListener("click", async (e) => {
   });
 });
 
-// ---------------------------------------------------------------- relecture
-const SRC = { local: "Archives SENTINEL", camera: "Carte SD de la caméra", nvr: "Enregistreur Imou" };
+// ---------------------------------------------------------------- relecture (NVR pro)
+const SRC = { local: "Archives SENTINEL", camera: "Carte SD", nvr: "Enregistreur Imou" };
+const SPEEDS = [0.5, 1, 2, 4, 8, 16];
+const ZOOMS = [["24 h", 864e5], ["6 h", 216e5], ["1 h", 36e5], ["15 min", 9e5]];
+const R = () => S.replay;
 async function openReplay() {
   fillCamSelect($("#rCam"), false);
   if (S.settingsNvr === undefined) S.settingsNvr = await api("api/settings").then((x) => !!x.nvr?.ip).catch(() => false);
-  if (S.replay.cam) $("#rCam").value = S.replay.cam; else S.replay.cam = $("#rCam").value;
-  if (!S.replay.day) S.replay.day = ymd(new Date());
-  S.replay.src = S.replay.src || "local";
-  $("#rDay").value = S.replay.day;
-  renderSrc(); renderHours();
+  if (R().cam) $("#rCam").value = R().cam; else R().cam = $("#rCam").value;
+  if (!R().day) R().day = ymd(new Date());
+  R().src = R().src || "local"; R().speed = R().speed || 1;
+  $("#rDay").value = R().day;
+  if (!$("#rTime").value) { const d = new Date(Date.now() - 300000); $("#rTime").value = `${pad(d.getHours())}:${pad(d.getMinutes())}:00`; }
+  if (!R().view) R().view = { s: dayStart().getTime(), e: dayStart().getTime() + 864e5 };
+  renderSrc(); renderSpeed(); renderZoom();
   await loadReplay();
-  if (S.replay.at) { seekTo(S.replay.at); S.replay.at = null; }
+  if (R().at) { const at = R().at; R().at = null; centerOn(at.getTime()); seekTo(at); }
 }
-function renderSrc() { $("#rSrc").innerHTML = Object.entries(SRC).map(([k, l]) => `<button data-src="${k}" class="${S.replay.src === k ? "on" : ""}">${l}</button>`).join(""); }
-function replayAt(cam, when) { S.replay.cam = cam; S.replay.day = ymd(when); S.replay.at = when; go("replay"); }
+function renderSrc() { $("#rSrc").innerHTML = Object.entries(SRC).map(([k, l]) => `<button data-src="${k}" class="${R().src === k ? "on" : ""}">${l}</button>`).join(""); }
+function renderSpeed() { $("#rSpeed").innerHTML = SPEEDS.map((x) => `<button data-speed="${x}" class="${R().speed === x ? "on" : ""}">${x === 0.5 ? "½" : x}×</button>`).join(""); }
+function renderZoom() { const span = R().view ? R().view.e - R().view.s : 864e5; $("#rZoom").innerHTML = ZOOMS.map(([l, ms]) => `<button data-zoom="${ms}" class="${Math.abs(span - ms) < 1000 ? "on" : ""}">${l}</button>`).join(""); }
+function replayAt(cam, when) { S.replay.cam = cam; S.replay.day = ymd(when); S.replay.at = when; S.replay.view = null; go("replay"); }
 async function loadReplay() {
-  if (!S.replay.cam) return;
-  try { S.replay.data = await api(`api/replay?camera_id=${encodeURIComponent(S.replay.cam)}&day=${S.replay.day}`); } catch (e) { toast(e.message); S.replay.data = { segments: [], incidents: [] }; }
-  if (S.replay.src === "local" && !S.replay.data.segments.length && !S.replay.userSrc && S.settingsNvr) { S.replay.src = "nvr"; renderSrc(); }
-  renderTimeline();
+  if (!R().cam) return;
+  try { R().data = await api(`api/replay?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`); } catch (e) { toast(e.message); R().data = { segments: [], incidents: [] }; }
+  if (R().src === "local" && !R().data.segments.length && !R().userSrc && S.settingsNvr) { R().src = "nvr"; renderSrc(); }
+  renderTimeline(); renderEvents();
 }
-const dayStart = () => new Date(S.replay.day + "T00:00:00");
-const pct = (d) => Math.max(0, Math.min(100, (new Date(d) - dayStart()) / 864e5 * 100));
-function renderHours() { $("#tlHours").innerHTML = Array.from({ length: 9 }, (_, k) => `<span style="left:${k * 12.5}%">${pad(k * 3)}:00</span>`).join(""); }
+const dayStart = () => new Date(R().day + "T00:00:00");
+const pct = (d) => { const v = R().view; return (new Date(d).getTime() - v.s) / (v.e - v.s) * 100; };
+const clampPct = (x) => Math.max(0, Math.min(100, x));
+function setView(s, e) {
+  const d0 = dayStart().getTime(), d1 = d0 + 864e5, span = Math.max(3e5, Math.min(864e5, e - s));
+  s = Math.max(d0, Math.min(d1 - span, s)); R().view = { s, e: s + span };
+  renderTimeline(); renderZoom();
+}
+function centerOn(ms, span) { const v = R().view || { s: 0, e: 864e5 }; span = span || (v.e - v.s); setView(ms - span / 2, ms + span / 2); }
+function tickStep(span) { return span > 432e5 ? 108e5 : span > 108e5 ? 36e5 : span > 36e5 ? 18e5 : span > 18e5 ? 6e5 : span > 6e5 ? 12e4 : 6e4; }
 function renderTimeline() {
-  const d = S.replay.data; const tr = $("#tlTrack"); const remote = S.replay.src !== "local";
-  const nowPct = ymd(new Date()) === S.replay.day ? pct(new Date()) : 100;
-  tr.innerHTML = (remote ? `<div class="tl-seg remote" style="left:0;width:${nowPct}%"></div>` : d.segments.map((s) => `<div class="tl-seg" style="left:${pct(s.start)}%;width:${Math.max(0.08, pct(s.end) - pct(s.start))}%"></div>`).join("")) +
-    d.incidents.map((i) => `<div class="tl-mk ${esc(i.level)}" data-at="${esc(i.start)}" title="${hm(new Date(i.start))} · ${esc(CAT[i.category] || i.category)}${i.summary ? " · " + esc(i.summary) : ""}" style="left:${pct(i.start)}%"></div>`).join("");
+  const d = R().data; if (!d || !R().view) return;
+  const v = R().view, remote = R().src !== "local", tr = $("#tlTrack");
+  const now = Date.now(), endPct = clampPct(pct(Math.min(now, v.e)));
+  const bar = (a, b, cls) => { const l = clampPct(pct(a)), r = clampPct(pct(b)); return r > l ? `<div class="tl-seg ${cls}" style="left:${l}%;width:${Math.max(0.15, r - l)}%"></div>` : ""; };
+  tr.innerHTML = (remote ? (endPct > 0 ? `<div class="tl-seg remote" style="left:0;width:${endPct}%"></div>` : "") : d.segments.map((s) => bar(s.start, s.end, "")).join("")) +
+    d.incidents.filter((i) => { const p = pct(i.start); return p >= 0 && p <= 100; })
+      .map((i) => `<div class="tl-mk ${esc(i.level)}" data-at="${esc(i.start)}" title="${hm(new Date(i.start))} · ${esc(CAT[i.category] || i.category)}${i.summary ? " · " + esc(i.summary) : ""}" style="left:${pct(i.start)}%"></div>`).join("");
+  const step = tickStep(v.e - v.s); const first = Math.ceil(v.s / step) * step; const ticks = [];
+  for (let t = first; t <= v.e; t += step) ticks.push(t);
+  $("#tlHours").innerHTML = ticks.map((t) => `<span style="left:${pct(t)}%">${hm(new Date(t))}</span>`).join("");
+  $("#rRange").textContent = `${hm(new Date(v.s))} – ${v.e - dayStart().getTime() >= 864e5 ? "24:00" : hm(new Date(v.e))}`;
   const mins = d.segments.reduce((a, s) => a + (new Date(s.end) - new Date(s.start)) / 60000, 0);
-  const c = camById(S.replay.cam);
-  let info = remote ? `${SRC[S.replay.src]} : touchez la frise pour lire à partir de cet instant · ${d.incidents.length} événement(s)`
-    : d.segments.length ? `${Math.round(mins)} min enregistrées · ${d.incidents.length} événement(s)` : `Aucune archive SENTINEL ce jour${c && isMasked(c) ? " (caméra en confidentialité)" : ""} : essayez « Carte SD de la caméra » ou « Enregistreur Imou ».`;
-  $("#rInfo").textContent = info;
+  const c = camById(R().cam);
+  $("#rInfo").textContent = remote ? `${SRC[R().src]} · ${d.incidents.length} événement(s)`
+    : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Enregistreur Imou »`;
+  updateCursor();
 }
-async function remotePlay(when) {
-  const v = $("#rVideo"); $("#rEmpty").classList.remove("hidden"); $("#rEmpty").textContent = "Recherche de l'enregistrement…";
+function renderEvents() {
+  const list = [...(R().data?.incidents || [])].sort((a, b) => new Date(a.start) - new Date(b.start));
+  $("#rEvents").innerHTML = list.length ? list.map((i) => `<button class="ev-row" data-at="${esc(i.start)}" data-id="${i.id}"><span class="lvl ${esc(i.level)}"></span><b>${hms(new Date(i.start))}</b><span class="badge ${esc(i.category)}">${esc(CAT[i.category] || i.category)}</span><small>${esc(i.summary || "")}</small></button>`).join("") : '<div class="muted">Aucun événement ce jour.</div>';
+}
+function updateCursor() {
+  const t = replayNow(); const cur = $("#tlCursor");
+  if (!t || !R().view) { cur.style.display = "none"; return; }
+  const p = pct(t);
+  if (p < 0 || p > 100) { if (!$("#rVideo").paused || R().revT) { centerOn(t.getTime()); } cur.style.display = "none"; return; }
+  cur.style.display = "block"; cur.style.left = `calc(14px + (100% - 28px) * ${p / 100})`;
+  $$("#rEvents .ev-row").forEach((b) => b.classList.toggle("on", Math.abs(new Date(b.dataset.at) - t) < 30000));
+}
+async function remotePlay(when, keepReverse) {
+  if (R().busy) return; R().busy = true;
+  const v = $("#rVideo"); if (!keepReverse) stopReverse();
+  $("#rEmpty").classList.remove("hidden"); $("#rEmpty").textContent = "Recherche de l'enregistrement…";
   try {
-    const r = await post("api/replay/remote", { camera_id: S.replay.cam, at: new Date(when).toISOString(), source: S.replay.src, hevc: HEVC_OK });
-    S.replay.remote = { start: new Date(r.start).getTime(), cam: S.replay.cam };
-    if (S.replay.hls) { S.replay.hls.destroy(); S.replay.hls = null; }
-    if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 30 }); S.replay.hls = h; h.loadSource(r.url); h.attachMedia(v); }
+    const r = await post("api/replay/remote", { camera_id: R().cam, at: new Date(when).toISOString(), source: R().src, hevc: HEVC_OK });
+    R().remote = { start: new Date(r.start).getTime(), cam: R().cam };
+    if (R().hls) { R().hls.destroy(); R().hls = null; }
+    if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 120, maxMaxBufferLength: 300 }); R().hls = h; h.loadSource(r.url); h.attachMedia(v); }
     else v.src = r.url;
-    v.dataset.src = ""; S.replay.seg = -1;
+    v.dataset.src = ""; R().seg = -1;
     v.onplaying = () => $("#rEmpty").classList.add("hidden");
-    v.play().catch(() => {});
-    clearInterval(S.replay.ka); S.replay.ka = setInterval(() => post(`api/replay/remote/keepalive?camera_id=${encodeURIComponent(S.replay.cam)}`).catch(() => {}), 15000);
-  } catch (e) { $("#rEmpty").textContent = e.message; }
+    v.playbackRate = R().speed; if (keepReverse) v.onloadedmetadata = () => { v.currentTime = Math.max(0, (v.duration || 60) - 1); }; else v.play().catch(() => {});
+    clearInterval(R().ka); R().ka = setInterval(() => post(`api/replay/remote/keepalive?camera_id=${encodeURIComponent(R().cam)}`).catch(() => {}), 15000);
+  } catch (e) { $("#rEmpty").textContent = e.message; stopReverse(); }
+  finally { R().busy = false; }
 }
 function seekTo(when) {
-  const d = S.replay.data; if (!d) return;
-  if (S.replay.src !== "local") return remotePlay(when);
-  if (S.replay.hls) { S.replay.hls.destroy(); S.replay.hls = null; }
+  const d = R().data; if (!d) return;
   const t = new Date(when);
+  if (ymd(t) !== R().day) { R().day = ymd(t); $("#rDay").value = R().day; R().view = null; return openReplay().then(() => seekTo(t)); }
+  $("#rTime").value = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+  if (R().src !== "local") return remotePlay(t);
+  if (R().hls) { R().hls.destroy(); R().hls = null; }
   const k = d.segments.findIndex((s) => new Date(s.start) <= t && t <= new Date(s.end));
   if (k < 0) {
-    const inc = d.incidents.find((i) => Math.abs(new Date(i.start) - t) < 120000);
-    if (inc) { S.events = []; api(`api/incidents?camera_id=${encodeURIComponent(S.replay.cam)}&day=${S.replay.day}`).then((l) => { S.events = l; const idx = l.findIndex((x) => x.id === inc.id); if (idx >= 0) openLb(idx); }); return toast("Pas d'archive ici : ouverture de l'événement"); }
-    return toast("Aucune archive SENTINEL à cet instant : essayez la carte SD de la caméra");
+    const nxt = d.segments.findIndex((s) => new Date(s.start) > t);
+    if (nxt >= 0 && new Date(d.segments[nxt].start) - t < 600000) return playSeg(nxt, 0);
+    return toast("Aucune archive SENTINEL à cet instant : essayez « Enregistreur Imou »");
   }
   playSeg(k, (t - new Date(d.segments[k].start)) / 1000);
 }
-function playSeg(k, offset) {
-  const s = S.replay.data.segments[k]; if (!s) return;
-  const v = $("#rVideo"); S.replay.seg = k; S.replay.remote = null; $("#rEmpty").classList.add("hidden");
-  const go2 = () => { v.currentTime = Math.max(0, offset || 0); v.play().catch(() => {}); };
+function playSeg(k, offset, keepPaused) {
+  const s = R().data.segments[k]; if (!s) return;
+  const v = $("#rVideo"); R().seg = k; R().remote = null; $("#rEmpty").classList.add("hidden");
+  const go2 = () => { v.currentTime = Math.max(0, Math.min(offset || 0, (v.duration || 1e9) - 0.1)); v.playbackRate = R().speed; if (!keepPaused && !R().revT) v.play().catch(() => {}); };
   if (v.dataset.src !== s.url) { v.dataset.src = s.url; v.src = s.url; v.onloadedmetadata = go2; } else go2();
 }
 function replayNow() {
   const v = $("#rVideo");
-  if (S.replay.remote) return new Date(S.replay.remote.start + v.currentTime * 1000);
-  const s = S.replay.data?.segments[S.replay.seg]; return s ? new Date(new Date(s.start).getTime() + v.currentTime * 1000) : null;
+  if (R().remote) return new Date(R().remote.start + v.currentTime * 1000);
+  const s = R().data?.segments[R().seg]; return s ? new Date(new Date(s.start).getTime() + v.currentTime * 1000) : null;
+}
+/** Déplacement relatif : dans la mémoire tampon si possible, sinon nouvelle recherche. */
+function seekRel(sec) {
+  const v = $("#rVideo"); const now = replayNow(); if (!now) return;
+  const target = v.currentTime + sec;
+  if (R().remote) {
+    if (R().busy) return;
+    const b = v.buffered; for (let i = 0; i < b.length; i++) if (target >= b.start(i) && target <= b.end(i)) { v.currentTime = target; return; }
+    // lecture arrière : on recharge la minute précédente puis on continue à reculer
+    if (R().revT) return remotePlay(new Date(now.getTime() - 60000 * Math.max(1, R().speed / 2)), true);
+    return remotePlay(new Date(now.getTime() + sec * 1000));
+  }
+  if (target >= 0 && target < (v.duration || 0) - 0.05) { v.currentTime = target; return; }
+  const abs = new Date(now.getTime() + sec * 1000);
+  const d = R().data; const k = d.segments.findIndex((s) => new Date(s.start) <= abs && abs <= new Date(s.end));
+  if (k >= 0) return playSeg(k, (abs - new Date(d.segments[k].start)) / 1000, v.paused);
+  if (sec < 0 && R().seg > 0) return playSeg(R().seg - 1, 1e9, v.paused);
+}
+function stopReverse() { clearInterval(R().revT); R().revT = null; $('[data-t="rev"]').classList.remove("on"); speedBadge(); }
+function toggleReverse() {
+  if (R().revT) return stopReverse();
+  const v = $("#rVideo"); if (!replayNow()) return toast("Lancez d'abord une lecture");
+  v.pause(); $('[data-t="rev"]').classList.add("on");
+  R().revT = setInterval(() => seekRel(-0.25 * R().speed), 250);
+  speedBadge();
+}
+function speedBadge() {
+  const b = $("#rSpeedBadge"); const sp = R().speed; const rev = !!R().revT;
+  b.classList.toggle("hidden", sp === 1 && !rev); b.textContent = `${rev ? "◀ " : ""}${sp === 0.5 ? "½" : sp}×`;
+  $('[data-t="play"]').textContent = $("#rVideo").paused ? "▶" : "⏸";
+}
+function setSpeed(x) {
+  R().speed = x; const v = $("#rVideo"); v.playbackRate = x; renderSpeed(); speedBadge();
+  if (R().remote && x > 4) toast("Enregistreur : au-delà de 4×, la lecture peut marquer des pauses le temps de charger");
+}
+function jumpEvent(dir) {
+  const now = replayNow() || new Date(dir > 0 ? dayStart() : Date.now());
+  const list = (R().data?.incidents || []).map((i) => new Date(i.start)).sort((a, b) => a - b);
+  const t = dir > 0 ? list.find((x) => x - now > 6000) : [...list].reverse().find((x) => now - x > 6000);
+  if (!t) return toast(dir > 0 ? "Pas d'événement suivant" : "Pas d'événement précédent");
+  centerOn(t.getTime()); seekTo(new Date(t.getTime() - 5000));
+}
+function saveFrame() {
+  const v = $("#rVideo"); if (!v.videoWidth) return toast("Aucune image affichée");
+  const cv = document.createElement("canvas"); cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext("2d").drawImage(v, 0, 0);
+  const t = replayNow() || new Date(); const a = document.createElement("a");
+  a.download = `${R().cam}_${ymd(t)}_${pad(t.getHours())}-${pad(t.getMinutes())}-${pad(t.getSeconds())}.jpg`;
+  a.href = cv.toDataURL("image/jpeg", 0.92); a.click(); toast("Image enregistrée");
 }
 $("#rVideo").addEventListener("timeupdate", () => {
   const t = replayNow(); if (!t) return;
-  $("#rClock").textContent = hms(t);
-  const cur = $("#tlCursor"); cur.style.display = "block"; cur.style.left = `calc(14px + (100% - 28px) * ${pct(t) / 100})`;
+  $("#rClock").textContent = hms(t); $("#rDate").textContent = t.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  updateCursor();
 });
-$("#rVideo").addEventListener("ended", () => { if (!S.replay.remote && S.replay.seg + 1 < (S.replay.data?.segments.length || 0)) playSeg(S.replay.seg + 1, 0); });
-$("#timeline").addEventListener("click", (e) => {
-  const mk = e.target.closest("[data-at]");
-  if (mk) return seekTo(new Date(new Date(mk.dataset.at).getTime() - 5000));
-  const r = $("#tlTrack").getBoundingClientRect(); const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-  seekTo(new Date(dayStart().getTime() + f * 864e5));
+["play", "pause"].forEach((ev) => $("#rVideo").addEventListener(ev, speedBadge));
+$("#rVideo").addEventListener("ended", () => { if (!R().remote && R().seg + 1 < (R().data?.segments.length || 0)) playSeg(R().seg + 1, 0); });
+$("#rVideo").addEventListener("click", () => { const v = $("#rVideo"); if (R().revT) stopReverse(); v.paused ? v.play().catch(() => {}) : v.pause(); });
+$("#transport").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-t]"); const sp = e.target.closest("[data-speed]");
+  if (sp) return setSpeed(Number(sp.dataset.speed));
+  if (!b) return;
+  const v = $("#rVideo"); const a = b.dataset.t;
+  if (a === "play") { if (R().revT) stopReverse(); if (!replayNow()) return goToInput(); v.paused ? v.play().catch(() => {}) : v.pause(); }
+  if (a === "back30") seekRel(-30); if (a === "back10") seekRel(-10); if (a === "fwd10") seekRel(10); if (a === "fwd30") seekRel(30);
+  if (a === "frameBack") { stopReverse(); v.pause(); seekRel(-1 / 25); }
+  if (a === "frameFwd") { stopReverse(); v.pause(); seekRel(1 / 25); }
+  if (a === "rev") toggleReverse();
+  if (a === "prevEvt") jumpEvent(-1); if (a === "nextEvt") jumpEvent(1);
+  if (a === "shot") saveFrame();
+  if (a === "full") toggleFull($("#rStage"));
+  if (a === "dl") {
+    const s = R().data?.segments[R().seg];
+    if (R().remote || !s) return toast("Le téléchargement concerne les archives SENTINEL");
+    const l = document.createElement("a"); l.href = s.url; l.download = `${R().cam}_${s.name}`; l.click();
+  }
 });
-$("#rSrc").addEventListener("click", (e) => { const b = e.target.closest("[data-src]"); if (!b) return; S.replay.src = b.dataset.src; S.replay.userSrc = true; renderSrc(); renderTimeline(); });
-$("#rCam").addEventListener("change", () => { S.replay.cam = $("#rCam").value; loadReplay(); });
-$("#rDay").addEventListener("change", () => { S.replay.day = $("#rDay").value; loadReplay(); });
-const shiftDay = (n) => { const d = dayStart(); d.setDate(d.getDate() + n); S.replay.day = ymd(d); $("#rDay").value = S.replay.day; loadReplay(); };
+$("#rZoom").addEventListener("click", (e) => { const b = e.target.closest("[data-zoom]"); if (!b) return; const t = replayNow(); const v = R().view; centerOn(t ? t.getTime() : (v.s + v.e) / 2, Number(b.dataset.zoom)); });
+// frise : clic = lecture, glisser = déplacement, molette = zoom, survol = heure
+(() => {
+  const tl = $("#timeline"); let drag = null;
+  const timeAt = (x) => { const r = $("#tlTrack").getBoundingClientRect(); const f = Math.max(0, Math.min(1, (x - r.left) / r.width)); const v = R().view; return v.s + f * (v.e - v.s); };
+  tl.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, s: R().view.s, e: R().view.e, moved: false }; try { tl.setPointerCapture(e.pointerId); } catch { /* */ } });
+  tl.addEventListener("pointermove", (e) => {
+    const hv = $("#tlHover"); const r = tl.getBoundingClientRect();
+    hv.classList.remove("hidden"); hv.style.left = `${e.clientX - r.left}px`; hv.textContent = hms(new Date(timeAt(e.clientX)));
+    if (!drag) return;
+    const dx = e.clientX - drag.x; if (Math.abs(dx) > 4) drag.moved = true;
+    if (drag.moved) { const w = $("#tlTrack").getBoundingClientRect().width; const dt = -dx / w * (drag.e - drag.s); setView(drag.s + dt, drag.e + dt); }
+  });
+  tl.addEventListener("pointerleave", () => $("#tlHover").classList.add("hidden"));
+  tl.addEventListener("pointerup", (e) => {
+    const d = drag; drag = null; if (!d || d.moved) return;
+    const mk = e.target.closest("[data-at]");
+    if (mk) return seekTo(new Date(new Date(mk.dataset.at).getTime() - 5000));
+    seekTo(new Date(timeAt(e.clientX)));
+  });
+  tl.addEventListener("wheel", (e) => {
+    e.preventDefault(); const at = timeAt(e.clientX); const v = R().view; const f = e.deltaY < 0 ? 0.7 : 1 / 0.7;
+    setView(at - (at - v.s) * f, at + (v.e - at) * f);
+  }, { passive: false });
+})();
+$("#rEvents").addEventListener("click", (e) => { const b = e.target.closest("[data-at]"); if (!b) return; const t = new Date(b.dataset.at); centerOn(t.getTime()); seekTo(new Date(t.getTime() - 5000)); });
+$("#rEvents").addEventListener("dblclick", async (e) => {
+  const b = e.target.closest("[data-id]"); if (!b) return;
+  S.events = await api(`api/incidents?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`).catch(() => []);
+  const idx = S.events.findIndex((x) => String(x.id) === b.dataset.id); if (idx >= 0) openLb(idx);
+});
+$("#rSrc").addEventListener("click", (e) => { const b = e.target.closest("[data-src]"); if (!b) return; R().src = b.dataset.src; R().userSrc = true; renderSrc(); renderTimeline(); const t = replayNow(); if (t) seekTo(t); });
+$("#rCam").addEventListener("change", () => { const t = replayNow(); R().cam = $("#rCam").value; loadReplay().then(() => { if (t) seekTo(t); }); });
+function goToInput() {
+  const day = $("#rDay").value || ymd(new Date()); const time = $("#rTime").value || "12:00:00";
+  const t = new Date(`${day}T${time.length === 5 ? time + ":00" : time}`);
+  if (isNaN(t)) return toast("Date ou heure invalide");
+  if (t > new Date()) return toast("Cet instant est dans le futur");
+  if (day !== R().day) { R().day = day; R().view = null; return openReplay().then(() => { centerOn(t.getTime(), 36e5); seekTo(t); }); }
+  centerOn(t.getTime(), Math.min(R().view.e - R().view.s, 36e5)); seekTo(t);
+}
+$("#rGo").addEventListener("click", goToInput);
+$("#rTime").addEventListener("keydown", (e) => { if (e.key === "Enter") goToInput(); });
+$("#rDay").addEventListener("change", () => { R().day = $("#rDay").value; R().view = null; openReplay(); });
+const shiftDay = (n) => { const d = dayStart(); d.setDate(d.getDate() + n); if (d > new Date()) return; R().day = ymd(d); $("#rDay").value = R().day; R().view = null; openReplay(); };
 $("#rPrev").addEventListener("click", () => shiftDay(-1));
 $("#rNext").addEventListener("click", () => shiftDay(1));
 function replayKeys(e) {
-  const v = $("#rVideo");
-  if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return false;
-  const now = replayNow() || dayStart();
-  if (e.shiftKey) {
-    const list = (S.replay.data?.incidents || []).map((i) => new Date(i.start)).sort((a, b) => a - b);
-    const t = e.key === "ArrowRight" ? list.find((x) => x - now > 6000) : list.reverse().find((x) => now - x > 6000);
-    if (t) seekTo(new Date(t.getTime() - 5000));
-  } else if (S.replay.remote && e.key === "ArrowLeft") seekTo(new Date(now.getTime() - 10000));
-  else v.currentTime = Math.max(0, v.currentTime + (e.key === "ArrowRight" ? 10 : -10));
+  const v = $("#rVideo"); const k = e.key;
+  if (k === " " || k.toLowerCase() === "k") { if (R().revT) stopReverse(); else if (!replayNow()) goToInput(); else v.paused ? v.play().catch(() => {}) : v.pause(); return true; }
+  if (k.toLowerCase() === "l") { stopReverse(); const i = SPEEDS.indexOf(R().speed); if (!v.paused && i < SPEEDS.length - 1) setSpeed(SPEEDS[i + 1]); v.play().catch(() => {}); return true; }
+  if (k.toLowerCase() === "j") { if (R().revT) { const i = SPEEDS.indexOf(R().speed); if (i < SPEEDS.length - 1) setSpeed(SPEEDS[i + 1]); } else toggleReverse(); return true; }
+  if (k === ",") { stopReverse(); v.pause(); seekRel(-1 / 25); return true; }
+  if (k === ".") { stopReverse(); v.pause(); seekRel(1 / 25); return true; }
+  if (k.toLowerCase() === "f") { toggleFull($("#rStage")); return true; }
+  if (!["ArrowLeft", "ArrowRight"].includes(k)) return false;
+  if (e.shiftKey) jumpEvent(k === "ArrowRight" ? 1 : -1); else seekRel(k === "ArrowRight" ? 10 : -10);
   return true;
 }
 
