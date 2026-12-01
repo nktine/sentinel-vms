@@ -23,7 +23,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -844,6 +844,7 @@ class RemotePlayback(BaseModel):
     camera_id: str
     at: str
     source: Literal["camera", "nvr"] = "camera"
+    hevc: bool = True  # le navigateur sait-il lire le H.265 ?
 
 
 @app.post("/api/replay/remote")
@@ -860,7 +861,7 @@ async def replay_remote(req: RemotePlayback):
     if req.source == "camera" and not store.configured(c):
         raise HTTPException(400, "Caméra non configurée.")
     try:
-        url = await engine.start_playback(c, req.source, at)
+        url = await engine.start_playback(c, req.source, at, req.hevc)
     except RuntimeError as exc:
         raise HTTPException(404, str(exc))
     return {"ok": True, "url": url, "start": at.isoformat()}

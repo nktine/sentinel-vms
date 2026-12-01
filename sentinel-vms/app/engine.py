@@ -73,7 +73,7 @@ def capture_url(c, hd=True):
     return rtsp_url(c, sub=not hd and bool(c.get("sub_path")))
 
 
-def playback_urls(c, source, at):
+def playback_urls(c, source, at, hevc_ok=True):
     """Variantes d'URL de relecture Dahua/Imou (carte SD de la caméra ou enregistreur), de la plus courante à la plus rare."""
     local = at.astimezone(local_tz())
     start = local.strftime("%Y_%m_%d_%H_%M_%S")
@@ -88,7 +88,10 @@ def playback_urls(c, source, at):
         host = f"{quote(c['username'] or '', safe='')}:{quote(c['password'] or '', safe='')}@{c['ip']}:{int(c['port'])}"
         ch = 1
     base = f"rtsp://{host}/cam/playback?channel={ch}"
-    return [f"{base}&starttime={start}&endtime={end}", f"{base}&subtype=0&starttime={start}&endtime={end}", f"{base}&starttime={start}"]
+    main = [f"{base}&starttime={start}&endtime={end}", f"{base}&subtype=0&starttime={start}&endtime={end}", f"{base}&starttime={start}"]
+    sub = [f"{base}&subtype=1&starttime={start}&endtime={end}"]
+    # navigateur sans H.265 : on tente d'abord le flux secondaire (souvent en H.264, plus léger)
+    return sub + main if not hevc_ok else main + sub
 
 
 def _clean(text):
@@ -116,32 +119,35 @@ async def playback_codec(url):
     return out.decode("utf-8", "replace").strip().splitlines()[0] if rc == 0 and out.strip() else ""
 
 
-async def start_playback(c, source, at):
+async def start_playback(c, source, at, hevc_ok=True):
     key = f"pb:{c['id']}"
     outdir = store.LIVE / c["id"] / "pb"
     outdir.mkdir(parents=True, exist_ok=True)
     playlist = outdir / "index.m3u8"
     errlog = outdir / "ffmpeg.log"
     last = ""
-    codec = ""
-    for url in playback_urls(c, source, at):
-        if not codec:
-            codec = await playback_codec(url) or (c.get("codec") if source == "camera" else "")
+    for url in playback_urls(c, source, at, hevc_ok):
+        codec = await playback_codec(url) or (c.get("codec") if source == "camera" else "")
+        hevc = codec in ("hevc", "h265")
         async with LOCK:
             await stop_process(key)
             for f in outdir.glob("*"):
                 if f.is_file():
                     f.unlink(missing_ok=True)
             args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "10000000",
-                    "-i", url, "-map", "0:v:0", "-an", "-c:v", "copy"]
-            if codec in ("hevc", "h265"):
-                args += ["-tag:v", "hvc1"]  # H.265 lisible par le navigateur
+                    "-i", url, "-map", "0:v:0", "-an"]
+            if hevc and not hevc_ok:
+                # le navigateur ne lit pas le H.265 : conversion en H.264 720p (léger pour le serveur)
+                args += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-vf", "scale=-2:720,fps=15",
+                         "-g", "30", "-pix_fmt", "yuv420p"]
+            else:
+                args += ["-c:v", "copy"] + (["-tag:v", "hvc1"] if hevc else [])
             args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
                      "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "append_list+omit_endlist+independent_segments",
                      "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(playlist)]
             await start_process(key, args, stderr_path=errlog)
         touch_live(c["id"], "pb")
-        for _ in range(60):
+        for _ in range(100 if hevc and not hevc_ok else 60):
             if playlist.exists() and playlist.stat().st_size > 0:
                 return f"media/live/{quote(c['id'])}/pb/index.m3u8"
             if not running(key):
