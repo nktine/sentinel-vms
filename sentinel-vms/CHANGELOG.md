@@ -1,5 +1,10 @@
 # Journal des modifications
 
+## 0.9.1
+- Direct : en caméra seule (filtre sur une caméra ou « Seule »), l'image disparaissait sur PC et tablette. Corrigé : la caméra s'affiche en grand, au format 16:9, à la hauteur de l'écran.
+- Automatisations : sans automatisation Home Assistant équivalente, SENTINEL indique qu'il s'en charge seul (rien à créer) ; bouton « Créer l'interrupteur » qui ajoute l'entrée « Mode nuit caméra » dans Home Assistant et l'associe.
+- Positions : texte d'aide corrigé quand aucune position n'est enregistrée.
+
 ## 0.9.0 — Automatisations
 - Nouvel onglet **Réglages → Automatisations** : SENTINEL assure lui-même, avec vos réglages, la détection avec analyse IA et notification, la fin du mode nuit au lever du soleil et la vie privée des caméras.
 - Les automatisations Home Assistant équivalentes sont détectées (caméras : vie privée, mode nuit, analyse, clips) et peuvent être mises en pause ou réactivées depuis SENTINEL ; un avertissement signale les doublons.
