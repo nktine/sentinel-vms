@@ -182,16 +182,16 @@ async def start_process(key, args, stderr_path=None):
     return proc
 
 
-async def run(args, timeout):
+async def run(args, timeout, with_err=False):
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.DEVNULL)
+                                                stderr=asyncio.subprocess.PIPE if with_err else asyncio.subprocess.DEVNULL)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
         raise
-    return proc.returncode, out
+    return (proc.returncode, out, err or b"") if with_err else (proc.returncode, out)
 
 
 async def probe(c, sub=False, timeout=8):
