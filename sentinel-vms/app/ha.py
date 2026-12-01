@@ -14,7 +14,23 @@ import urllib.request
 
 log = logging.getLogger("sentinel.ha")
 
-TOKEN = os.getenv("SUPERVISOR_TOKEN", "")
+def _token():
+    """Jeton du Supervisor. Avec s6-overlay, l'environnement du conteneur n'est pas toujours transmis à la
+    commande : on le relit alors dans /run/s6/container_environment."""
+    for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        if os.getenv(name):
+            return os.getenv(name)
+        for folder in ("/run/s6/container_environment", "/var/run/s6/container_environment"):
+            try:
+                value = open(os.path.join(folder, name), encoding="utf-8").read().strip()
+            except OSError:
+                continue
+            if value:
+                return value
+    return ""
+
+
+TOKEN = _token()
 BASE = os.getenv("SENTINEL_HA_URL", "http://supervisor/core/api").rstrip("/")
 ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 
@@ -118,37 +134,100 @@ async def toggle(entity_id):
     return await call("homeassistant", "toggle", {"entity_id": entity_id})
 
 
-def discover(prefix):
-    """Propose une correspondance d'entités Imou à partir d'un préfixe (ex. « salon_rex_3d »)."""
+async def template(tpl, timeout=15):
+    """Rend un modèle Jinja côté Home Assistant (accès aux appareils et intégrations)."""
+    if not TOKEN:
+        raise HAError("Home Assistant n'est pas joignable.")
+    def _do():
+        req = urllib.request.Request(BASE + "/template", data=json.dumps({"template": tpl}).encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            raise HAError(f"Modèle refusé ({exc.code})") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise HAError(f"Home Assistant injoignable : {type(exc).__name__}") from None
+    return await asyncio.to_thread(_do)
+
+
+# Motifs des entités des intégrations Imou (Imou Life, Imou cloud, Dahua locale « LC »).
+ANCHORS = ("_ptz_haut", "_ptz_up", "_go_to_collection_point", "_mode_confidentialite", "_privacy", "_mode_vision_nocturne",
+           "_night_vision", "_redemarrer", "_restart_device", "_stockage_utilise")
+ROLES = {
+    "privacy": ("switch", ("mode_confidentialite", "confidentialite", "privacy", "vie_privee", "mode_prive", "close_camera")),
+    "presets": ("select", ("collection_point", "preset")),
+    "night_vision": ("select", ("vision_nocturne", "night_vision", "nightvision")),
+    "storage": ("sensor", ("stockage_utilise", "storage_used", "sd_card", "stockage")),
+    "status": ("sensor", ("_etat", "_status", "_state")),
+    "reboot": ("button", ("redemarrer", "restart", "reboot")),
+    "time_sync": ("button", ("date_and_time", "synchroniser", "sync_time")),
+    "motion": ("binary_sensor", ("motion_alarm", "human", "personne", "motion", "mouvement")),
+}
+PTZ = {"up": ("ptz_haut", "ptz_up"), "down": ("ptz_bas", "ptz_down"), "left": ("ptz_gauche", "ptz_left"), "right": ("ptz_droite", "ptz_right")}
+# Interrupteurs Imou utiles dans l'interface (dans cet ordre), les autres restent disponibles en mode avancé.
+USEFUL_SWITCHES = ("detection_de_personne", "human", "detection_de_mouvement", "motion_detect", "pet_detection", "animal",
+                   "alarme_de_bruit_anormal", "abnormal", "alarm_linked_siren", "alarm_linked_white_light", "lumiere_blanche",
+                   "white_light", "spotlight", "suivi_intelligent", "smart_track", "wide_dynamic_range", "wdr", "flip_image",
+                   "voyant", "indicator", "enregistrement_audio", "audio", "prompt_sound")
+
+
+async def imou_devices():
+    """Liste les appareils Imou vus par Home Assistant : [{id, name, keyword, entities}]."""
+    anchors = sorted(e for e in _states if any(e.endswith(a) or (a + "_") in e for a in ANCHORS))
+    if not anchors:
+        return []
+    tpl = ("{% set ns = namespace(out=[]) %}{% for e in " + json.dumps(anchors) + " %}{% set d = device_id(e) %}"
+           "{% if d %}{% set ns.out = ns.out + [[e, d, device_attr(d, 'name_by_user') or device_attr(d, 'name') or '', device_entities(d)]] %}"
+           "{% endif %}{% endfor %}{{ ns.out | tojson }}")
+    try:
+        rows = json.loads(await template(tpl))
+    except (HAError, ValueError):
+        rows = [[e, e.split(".", 1)[1].split("_")[0], e.split(".", 1)[1].split("_")[0], []] for e in anchors]
+    devices = {}
+    for anchor, dev, name, ents in rows:
+        d = devices.setdefault(dev, {"id": dev, "name": name or dev, "entities": set()})
+        d["entities"].update(ents or [anchor])
+        d["entities"].add(anchor)
+    out = []
+    for d in devices.values():
+        stems = [e.split(".", 1)[1] for e in d["entities"]]
+        keyword = os.path.commonprefix(stems).rstrip("_") or d["name"].lower().replace(" ", "_")
+        out.append({"id": d["id"], "name": d["name"], "keyword": keyword, "entities": sorted(d["entities"])})
+    return sorted(out, key=lambda x: x["name"].lower())
+
+
+def _pick(entities, domain, words):
+    for w in words:
+        for e in entities:
+            if e.startswith(domain + ".") and w in e.split(".", 1)[1]:
+                return e
+    return ""
+
+
+def mapping_for(device):
+    """Correspondance complète d'un appareil Imou ; le capteur de mouvement et le réglage de l'heure
+    viennent parfois d'un autre appareil (intégration locale) : on les cherche par mot-clé."""
+    ents = device["entities"]
+    kw = device["keyword"]
+    related = [e for e in _states if kw and kw in e.split(".", 1)[1]]
+    m = {"prefix": kw, "ptz": {k: _pick(ents, "button", w) for k, w in PTZ.items()}, "switches": []}
+    for role, (domain, words) in ROLES.items():
+        m[role] = _pick(ents, domain, words) or (_pick(related, domain, words) if role in ("motion", "time_sync") else "")
+    used = {v for v in m.values() if isinstance(v, str)}
+    switches = [e for e in ents if e.startswith("switch.") and e not in used and value(e) not in (None, "unknown", "unavailable")]
+    rank = lambda e: next((i for i, w in enumerate(USEFUL_SWITCHES) if w in e), 99)
+    m["switches"] = sorted(switches, key=rank)
+    return m
+
+
+async def discover(prefix):
+    """Compatibilité : correspondance à partir d'un mot-clé ou d'un identifiant d'appareil."""
     prefix = (prefix or "").strip().lower()
-    if not prefix:
-        return {"entities": [], "mapping": {}}
-    ents = sorted(e for e in _states if e.split(".", 1)[1].startswith(prefix))
-
-    def find(domain, *words):
-        for w in words:
-            for e in ents:
-                if e.startswith(domain + ".") and w in e.split(".", 1)[1][len(prefix):]:
-                    return e
-        return ""
-
-    mapping = {
-        "prefix": prefix,
-        "motion": find("binary_sensor", "human", "humain", "personne", "motion", "mouvement"),
-        "privacy": find("switch", "privacy", "prive", "vie_privee", "mode_prive", "close_camera"),
-        "ptz": {
-            "up": find("button", "ptz_haut", "ptz_up", "_up"),
-            "down": find("button", "ptz_bas", "ptz_down", "_down"),
-            "left": find("button", "ptz_gauche", "ptz_left", "_left"),
-            "right": find("button", "ptz_droite", "ptz_right", "_right"),
-        },
-        "presets": find("select", "collection_point", "preset", "position"),
-        "night_vision": find("select", "night", "nocturne", "vision"),
-        "storage": find("sensor", "stockage", "storage", "sd_card", "carte_sd"),
-        "status": find("sensor", "etat", "status", "state"),
-        "reboot": find("button", "redemarrer", "reboot", "restart"),
-        "time_sync": find("button", "date_and_time", "synchro", "time"),
-    }
-    used = {v for v in mapping.values() if isinstance(v, str)} | set(mapping["ptz"].values())
-    mapping["switches"] = [e for e in ents if e.startswith("switch.") and e not in used]
-    return {"entities": [{"entity_id": e, "name": friendly(e), "state": value(e)} for e in ents], "mapping": mapping}
+    devices = await imou_devices()
+    dev = next((d for d in devices if d["id"] == prefix or d["keyword"] == prefix), None) \
+        or next((d for d in devices if prefix and prefix in d["keyword"]), None)
+    if not dev:
+        return {"entities": [], "mapping": {}, "devices": devices}
+    return {"entities": [{"entity_id": e, "name": friendly(e), "state": value(e)} for e in dev["entities"]],
+            "mapping": mapping_for(dev), "device": dev, "devices": devices}

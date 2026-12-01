@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import engine, ha, store
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -141,6 +141,13 @@ class CameraUpdate(BaseModel):
     color: str = Field(default="", max_length=20)
     decor: str = Field(default="", max_length=400)
     ha: HAMap = HAMap()
+
+    @field_validator("port")
+    @classmethod
+    def validate_port(cls, value):
+        if value == 37777:
+            raise ValueError("37777 est le port de l'appli Imou : le flux vidéo RTSP utilise le port 554")
+        return value
 
     @field_validator("ip")
     @classmethod
@@ -471,10 +478,10 @@ async def test_camera(camera_id: str):
         sub = await engine.probe(c, sub=True, timeout=10) if c.get("sub_path") else None
     except asyncio.TimeoutError:
         store.event("camera_test_timeout", f"Délai dépassé lors du test : {c['name']}", camera_id)
-        raise HTTPException(504, "La caméra ne répond pas dans le délai imparti.")
+        raise HTTPException(504, engine.connection_hint(c))
     if not main:
         store.event("camera_test_failed", f"Échec du test de connexion : {c['name']}", camera_id)
-        raise HTTPException(502, "Connexion RTSP impossible. Vérifiez l'adresse, les identifiants, le chemin RTSP et le réseau.")
+        raise HTTPException(502, engine.connection_hint(c))
     store.event("camera_test_ok", f"Connexion RTSP validée : {c['name']}", camera_id)
     return {"ok": True, **main, "sub": sub}
 
@@ -826,7 +833,90 @@ def put_settings(data: dict):
 async def ha_discover(prefix: str):
     owner_only()
     await ha.refresh_states(0)
-    return ha.discover(prefix)
+    return await ha.discover(prefix)
+
+
+CAPS = [("ptz", "Orientation"), ("presets", "Positions"), ("privacy", "Confidentialité"), ("motion", "Mouvement"),
+        ("night_vision", "Vision nocturne"), ("storage", "Carte SD"), ("reboot", "Redémarrage"), ("time_sync", "Heure")]
+
+
+def capabilities(m):
+    out = [{"key": k, "label": label, "ok": bool(all(m["ptz"].values()) if k == "ptz" else m.get(k))} for k, label in CAPS]
+    out.append({"key": "switches", "label": f"{len(m.get('switches', []))} réglages", "ok": bool(m.get("switches"))})
+    return out
+
+
+def _words(text):
+    return {w for w in re.split(r"[^a-z0-9]+", (text or "").lower().replace("é", "e").replace("è", "e")) if len(w) > 2}
+
+
+@app.get("/api/setup/devices")
+async def setup_devices():
+    """Appareils Imou de Home Assistant, avec leur correspondance et la caméra SENTINEL la plus probable."""
+    owner_only()
+    if not ha.available():
+        raise HTTPException(503, "Home Assistant n'est pas connecté à SENTINEL.")
+    await ha.refresh_states(0)
+    devices = await ha.imou_devices()
+    cams = store.cameras()
+    out = []
+    for d in devices:
+        m = ha.mapping_for(d)
+        words = _words(d["name"]) | _words(d["keyword"])
+        guess = next((c["id"] for c in cams if words & (_words(c["name"]) | _words(c["location"]))), "")
+        out.append({"id": d["id"], "name": d["name"], "keyword": d["keyword"], "mapping": m,
+                    "capabilities": capabilities(m), "camera_guess": guess})
+    return out
+
+
+def _names(entities):
+    return [{"entity_id": e, "name": ha.friendly(e), "state": ha.value(e)} for e in entities]
+
+
+@app.get("/api/setup/pickers")
+async def setup_pickers():
+    """Listes de choix pour les réglages (au lieu de saisir des identifiants à la main)."""
+    owner_only()
+    await ha.refresh_states(0)
+    by = lambda *doms: sorted((e for e in ha._states if e.split(".", 1)[0] in doms), key=lambda e: ha.friendly(e).lower())
+    notify = []
+    try:
+        for d in await ha.request("GET", "/services") or []:
+            if d.get("domain") == "notify":
+                notify = sorted(f"notify.{s}" for s in d.get("services", {}) if s.startswith("mobile_app_"))
+    except ha.HAError:
+        pass
+    phones = [e for e in by("binary_sensor", "sensor") if re.search(r"charg|battery_state|etat_de_la_batterie", e)]
+    return {
+        "people": _names(by("person")),
+        "engines": _names(by("ai_task")),
+        "notify": [{"entity_id": n, "name": n.replace("notify.mobile_app_", "").replace("_", " ").title(), "state": ""} for n in notify],
+        "guest": _names(by("input_boolean", "switch")),
+        "alarm": _names(by("alarm_control_panel")),
+        "media_player": _names(by("media_player")),
+        "remote": _names(by("remote")),
+        "phones": _names(phones),
+        "shortcuts": _names(by("switch", "light", "input_boolean", "siren", "alarm_control_panel", "scene", "script", "lock", "cover", "fan")),
+    }
+
+
+@app.get("/api/setup/suggest")
+async def setup_suggest():
+    """Réglages recommandés, déduits de Home Assistant (rien n'est enregistré)."""
+    owner_only()
+    p = await setup_pickers()
+    ids = lambda key: [x["entity_id"] for x in p[key]]
+    people = [x["entity_id"] for x in p["people"] if x["state"] not in ("unknown", "unavailable", None)]
+    engines = sorted(ids("engines"), key=lambda e: (0 if "claude" in e else 1, e))
+    guest = next((e for e in ids("guest") if "invit" in e or "guest" in e), "")
+    tv = next((e for e in ids("media_player") if re.search(r"tv|tele", e) and e.replace("media_player.", "remote.") in ids("remote")), "")
+    return {
+        "analysis": {"engines": engines},
+        "presence": {"people": people, "guest_entity": guest, "alarm_entity": (ids("alarm") or [""])[0]},
+        "notify": {"services": ids("notify")},
+        "tv": {"media_player": tv, "remote": tv.replace("media_player.", "remote.") if tv else ""},
+        "privacy": {"phones": [e for e in ids("phones") if "binary_sensor." in e][:4]},
+    }
 
 
 @app.get("/api/ha/entities")

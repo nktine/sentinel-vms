@@ -130,13 +130,25 @@ async def start_live(c, quality):
             await start_process(key, args)
             store.event("stream_started", f"Flux {quality.upper()} démarré : {c['name']}", c["id"])
     # attendre la première liste de lecture pour une première image rapide
-    for _ in range(40):
+    for _ in range(60):
         if playlist.exists() and playlist.stat().st_size > 0:
-            break
+            return f"media/live/{quote(c['id'])}/{quality}/index.m3u8"
         if not running(key):
-            raise RuntimeError("Le flux n'a pas pu démarrer : vérifiez la caméra et le chemin RTSP.")
+            break
         await asyncio.sleep(0.25)
-    return f"media/live/{quote(c['id'])}/{quality}/index.m3u8"
+    await stop_live(c["id"], quality)
+    raise RuntimeError(connection_hint(c))
+
+
+def connection_hint(c):
+    """Explication lisible quand une caméra ne répond pas."""
+    if int(c.get("port") or 554) == 37777:
+        return "Le port 37777 est celui de l'appli Imou : le flux vidéo utilise le port RTSP 554 (Réglages → Caméras)."
+    ent = c["ha_map"].get("privacy")
+    if ent and ha.value(ent) == "on":
+        return "La caméra est en mode confidentialité Imou : levez le masque pour voir l'image."
+    return ("La caméra ne répond pas en RTSP. Vérifiez l'adresse IP, le code de sécurité Imou "
+            "(mot de passe) et que la caméra est allumée.")
 
 
 async def stop_live(camera_id, quality=None):
