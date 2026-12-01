@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -37,6 +37,85 @@ def rtsp_url(c, sub=False):
     if not path.startswith("/"):
         path = "/" + path
     return f"rtsp://{auth}{c['ip']}:{int(c['port'])}{path}"
+
+
+RESTREAM_OK = {"ok": False, "checked": 0.0}
+
+
+async def check_restream():
+    """Vérifie que le relais RTSP go2rtc répond (sinon on garde la connexion directe aux caméras)."""
+    from urllib.parse import urlparse
+    g = store.settings()["go2rtc"]
+    if not g.get("restream") or not g.get("rtsp_base"):
+        RESTREAM_OK.update(ok=False, checked=time.monotonic())
+        return False
+    u = urlparse(g["rtsp_base"])
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(u.hostname, u.port or 554), timeout=2)
+        w.close()
+        ok = True
+    except (OSError, asyncio.TimeoutError):
+        ok = False
+    if ok != RESTREAM_OK["ok"]:
+        store.event("restream", "Relais go2rtc " + ("disponible" if ok else "injoignable : connexion directe aux caméras"))
+    RESTREAM_OK.update(ok=ok, checked=time.monotonic())
+    return ok
+
+
+def capture_url(c, hd=True):
+    """Source pour l'enregistrement, les clips et les images : le relais go2rtc de Home Assistant s'il est
+    configuré (aucune connexion supplémentaire à la caméra), sinon la caméra directement."""
+    g = store.settings()["go2rtc"]
+    name = (c.get("go2rtc_hd") if hd else (c.get("go2rtc_sd") or c.get("go2rtc_hd"))) or ""
+    if g.get("restream") and name and g.get("rtsp_base") and RESTREAM_OK["ok"]:
+        return g["rtsp_base"].rstrip("/") + "/" + quote(name)
+    return rtsp_url(c, sub=not hd and bool(c.get("sub_path")))
+
+
+def playback_url(c, source, at):
+    """Relecture Dahua/Imou : carte SD de la caméra ou enregistreur (NVR)."""
+    local = at.astimezone(local_tz())
+    start = local.strftime("%Y_%m_%d_%H_%M_%S")
+    end = (local + timedelta(hours=3)).strftime("%Y_%m_%d_%H_%M_%S")
+    if source == "nvr":
+        n = store.settings()["nvr"]
+        if not n.get("ip"):
+            raise RuntimeError("Renseignez l'adresse de l'enregistreur Imou dans Réglages → Stockage.")
+        auth = f"{quote(n.get('username') or '', safe='')}:{quote(n.get('password') or '', safe='')}@"
+        ch = int(c.get("nvr_channel") or 0) or 1
+        return f"rtsp://{auth}{n['ip']}:{int(n.get('port') or 554)}/cam/playback?channel={ch}&subtype=0&starttime={start}&endtime={end}"
+    user = quote(c["username"] or "", safe="")
+    password = quote(c["password"] or "", safe="")
+    return f"rtsp://{user}:{password}@{c['ip']}:{int(c['port'])}/cam/playback?channel=1&subtype=0&starttime={start}&endtime={end}"
+
+
+async def start_playback(c, source, at):
+    key = f"pb:{c['id']}"
+    outdir = store.LIVE / c["id"] / "pb"
+    outdir.mkdir(parents=True, exist_ok=True)
+    async with LOCK:
+        await stop_process(key)
+        for f in outdir.glob("*"):
+            if f.is_file():
+                f.unlink(missing_ok=True)
+        args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", playback_url(c, source, at),
+                "-map", "0:v:0", "-an", "-c:v", "copy"]
+        if source == "camera" and c.get("codec") in ("hevc", "h265"):
+            args += ["-tag:v", "hvc1"]
+        args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
+                 "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "append_list+omit_endlist+independent_segments",
+                 "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(outdir / "index.m3u8")]
+        await start_process(key, args)
+    touch_live(c["id"], "pb")
+    playlist = outdir / "index.m3u8"
+    for _ in range(80):
+        if playlist.exists() and playlist.stat().st_size > 0:
+            return f"media/live/{quote(c['id'])}/pb/index.m3u8"
+        if not running(key):
+            break
+        await asyncio.sleep(0.25)
+    await stop_process(key)
+    raise RuntimeError("Aucun enregistrement à cet instant sur " + ("l'enregistreur." if source == "nvr" else "la carte SD de la caméra."))
 
 
 def is_masked(c):
@@ -119,7 +198,7 @@ async def start_live(c, quality):
             sub = quality == "sd" and bool(c.get("sub_path"))
             codec = (c.get("sub_codec") if sub else c.get("codec")) or ""
             args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
-                    "-rtsp_transport", "tcp", "-i", rtsp_url(c, sub),
+                    "-rtsp_transport", "tcp", "-i", capture_url(c, hd=not sub),
                     "-map", "0:v:0", "-an", "-c:v", "copy"]
             if codec in ("hevc", "h265"):
                 args += ["-tag:v", "hvc1"]  # lecture H.265 dans Safari / Chrome (MSE)
@@ -159,6 +238,10 @@ async def stop_live(camera_id, quality=None):
 
 async def reap_live():
     cams = {c["id"]: c for c in store.cameras()}
+    for key in [k for k in PROCESSES if k.startswith("pb:")]:
+        cid = key.split(":", 1)[1]
+        if time.monotonic() - LIVE_SEEN.get((cid, "pb"), 0) > LIVE_IDLE_SECONDS:
+            await stop_process(key)
     for key in [k for k in PROCESSES if k.startswith("live:")]:
         _, cid, q = key.split(":")
         c = cams.get(cid)
@@ -181,7 +264,7 @@ async def start_recording(c):
         return
     outdir = store.RECORDINGS / c["id"]
     outdir.mkdir(parents=True, exist_ok=True)
-    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", rtsp_url(c),
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", capture_url(c, hd=True),
             "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment", "-segment_time", "300",
             "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
             "-segment_format", "mp4", "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
@@ -210,13 +293,13 @@ def _source(c):
     playlist = live_dir(c["id"], "sd") / "index.m3u8"
     if running(f"live:{c['id']}:sd") and playlist.exists():
         return ["-live_start_index", "-3", "-i", str(playlist)]
-    return ["-rtsp_transport", "tcp", "-i", rtsp_url(c, sub=bool(c.get("sub_path")))]
+    return ["-rtsp_transport", "tcp", "-i", capture_url(c, hd=False)]
 
 
 async def capture_frames(c, count=3, spacing=1.5, hd=False):
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     pattern = store.EVENT_MEDIA / f"{c['id']}_{stamp}_%d.jpg"
-    src = ["-rtsp_transport", "tcp", "-i", rtsp_url(c)] if hd else _source(c)
+    src = ["-rtsp_transport", "tcp", "-i", capture_url(c, hd=True)] if hd else _source(c)
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *src, "-an",
             "-vf", f"fps=1/{spacing}", "-frames:v", str(count), "-q:v", "3", "-y", str(pattern)]
     try:
@@ -232,7 +315,7 @@ def _source_hd(c):
     playlist = live_dir(c["id"], "hd") / "index.m3u8"
     if running(f"live:{c['id']}:hd") and playlist.exists():
         return ["-live_start_index", "-3", "-i", str(playlist)]
-    return ["-rtsp_transport", "tcp", "-i", rtsp_url(c)]
+    return ["-rtsp_transport", "tcp", "-i", capture_url(c, hd=True)]
 
 
 async def record_clip(c, seconds, hd=None):
@@ -599,6 +682,8 @@ async def slow_loop():
     tick = 0
     while True:
         try:
+            if time.monotonic() - RESTREAM_OK["checked"] > 300:
+                await check_restream()
             if ha.available():
                 await apply_privacy()
             await reap_live()
