@@ -216,12 +216,13 @@ async def run(args, timeout, with_err=False):
 
 
 def probe_url(c, sub=False):
-    """Sans mot de passe enregistré (caméra via go2rtc), on interroge le relais."""
-    if c.get("password") or not (c.get("go2rtc_sd") if sub else c.get("go2rtc_hd")):
-        return rtsp_url(c, sub)
+    """Test de connexion : par le relais go2rtc quand il est configuré (aucune connexion de plus à la caméra ;
+    les Reolink en acceptent peu), sinon directement sur la caméra."""
     g = store.settings()["go2rtc"]
     name = c.get("go2rtc_sd") if sub else c.get("go2rtc_hd")
-    return g["rtsp_base"].rstrip("/") + "/" + quote(name)
+    if name and g.get("rtsp_base") and (RESTREAM_OK["ok"] or not c.get("password")):
+        return g["rtsp_base"].rstrip("/") + "/" + quote(name)
+    return rtsp_url(c, sub)
 
 
 async def probe(c, sub=False, timeout=8):

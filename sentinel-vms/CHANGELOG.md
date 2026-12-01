@@ -1,5 +1,8 @@
 # Journal des modifications
 
+## 0.7.1
+- Test de connexion par le relais go2rtc quand il est configuré : plus de délai dépassé avec les caméras Reolink, qui acceptent peu de connexions directes.
+
 ## 0.7.0 — Caméras Reolink
 - Caméras Reolink reconnues dans Home Assistant (intégration Reolink) : orientation, arrêt PTZ, point de garde, confidentialité, détection personne, sirène, mode jour / nuit, infrarouge, suivi automatique, enregistrement carte SD, redémarrage et heure associés automatiquement.
 - Orientation Reolink : la flèche lance le mouvement et SENTINEL envoie « arrêt PTZ » (au relâchement en maintien, après un court déplacement sinon).
