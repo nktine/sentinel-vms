@@ -107,6 +107,15 @@ def explain_playback(err, source, c):
     return f"{who} n'a renvoyé aucune vidéo pour cet instant." + (f" ({err[-160:]})" if err else "")
 
 
+async def playback_codec(url):
+    try:
+        rc, out = await run(["ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-select_streams", "v:0",
+                             "-show_entries", "stream=codec_name", "-of", "csv=p=0", "-i", url], 12)
+    except asyncio.TimeoutError:
+        return ""
+    return out.decode("utf-8", "replace").strip().splitlines()[0] if rc == 0 and out.strip() else ""
+
+
 async def start_playback(c, source, at):
     key = f"pb:{c['id']}"
     outdir = store.LIVE / c["id"] / "pb"
@@ -114,7 +123,10 @@ async def start_playback(c, source, at):
     playlist = outdir / "index.m3u8"
     errlog = outdir / "ffmpeg.log"
     last = ""
+    codec = ""
     for url in playback_urls(c, source, at):
+        if not codec:
+            codec = await playback_codec(url) or (c.get("codec") if source == "camera" else "")
         async with LOCK:
             await stop_process(key)
             for f in outdir.glob("*"):
@@ -122,8 +134,8 @@ async def start_playback(c, source, at):
                     f.unlink(missing_ok=True)
             args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "10000000",
                     "-i", url, "-map", "0:v:0", "-an", "-c:v", "copy"]
-            if source == "camera" and c.get("codec") in ("hevc", "h265"):
-                args += ["-tag:v", "hvc1"]
+            if codec in ("hevc", "h265"):
+                args += ["-tag:v", "hvc1"]  # H.265 lisible par le navigateur
             args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
                      "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "append_list+omit_endlist+independent_segments",
                      "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(playlist)]

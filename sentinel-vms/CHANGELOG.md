@@ -1,5 +1,9 @@
 # Journal des modifications
 
+## 0.5.3
+- Relecture de l'enregistreur Imou en H.265 (caméra 4K) : codec détecté avant la lecture et étiqueté pour le navigateur.
+- La relecture passe automatiquement sur l'enregistreur quand SENTINEL n'a pas d'archive ce jour-là.
+
 ## 0.5.2
 - Diagnostic de la relecture (`/api/replay/diagnose`) : teste le direct et les variantes de relecture de la caméra ou de l'enregistreur et renvoie les échanges RTSP, sans mot de passe.
 
