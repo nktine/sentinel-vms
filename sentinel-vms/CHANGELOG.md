@@ -1,5 +1,8 @@
 # Journal des modifications
 
+## 0.5.2
+- Diagnostic de la relecture (`/api/replay/diagnose`) : teste le direct et les variantes de relecture de la caméra ou de l'enregistreur et renvoie les échanges RTSP, sans mot de passe.
+
 ## 0.5.1
 - Relecture carte SD / enregistreur : plusieurs formats d'URL Dahua essayés, délai réseau borné, et message précis (identifiants refusés, port injoignable, aucun enregistrement sur cette voie, relecture non proposée) au lieu d'une erreur générique ; erreur détaillée dans le journal technique (sans mot de passe).
 

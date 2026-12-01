@@ -23,7 +23,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -864,6 +864,32 @@ async def replay_remote(req: RemotePlayback):
     except RuntimeError as exc:
         raise HTTPException(404, str(exc))
     return {"ok": True, "url": url, "start": at.isoformat()}
+
+
+@app.get("/api/replay/diagnose")
+async def replay_diagnose(camera_id: str, source: Literal["camera", "nvr"] = "nvr", minutes: int = 30):
+    """Diagnostic de la relecture : teste le direct et la relecture de la source, et renvoie les réponses
+    RTSP (sans mot de passe)."""
+    owner_only()
+    c = cam_or_404(camera_id)
+    at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    try:
+        urls = engine.playback_urls(c, source, at)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc))
+    live = urls[0].split("/cam/playback")[0] + "/cam/realmonitor?channel=" + urls[0].split("channel=")[1].split("&")[0] + "&subtype=1"
+    results = []
+    for label, url in [("direct", live)] + [(f"relecture {i + 1}", u) for i, u in enumerate(urls)]:
+        try:
+            rc, out, err = await engine.run(["ffprobe", "-v", "debug", "-rtsp_transport", "tcp", "-timeout", "8000000",
+                                             "-show_entries", "stream=codec_name,width,height", "-of", "json", "-i", url], 15, with_err=True)
+        except asyncio.TimeoutError:
+            results.append({"test": label, "ok": False, "log": ["délai dépassé"]})
+            continue
+        lines = [engine._clean(x) for x in err.decode("utf-8", "replace").splitlines()
+                 if re.search(r"RTSP/1|line=|Content|WWW-Auth|error|Error|Invalid|method|SDP|a=|m=|Server", x)]
+        results.append({"test": label, "ok": rc == 0, "streams": out.decode("utf-8", "replace")[-200:], "log": lines[-40:]})
+    return {"camera": camera_id, "source": source, "results": results}
 
 
 @app.post("/api/replay/remote/keepalive")
