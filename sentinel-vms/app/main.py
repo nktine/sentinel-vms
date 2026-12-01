@@ -4,11 +4,13 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -23,7 +25,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.6.0"
+VERSION = "0.8.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -363,8 +365,39 @@ def public_camera(c):
         "go2rtc": {"hd": c.get("go2rtc_hd") or "", "sd": c.get("go2rtc_sd") or ""},
         "nvr_channel": int(c.get("nvr_channel") or 0),
         "brand": "reolink" if store.is_reolink(c) else "imou",
+        "detections": detection_info(c),
     })
     return out
+
+
+DETECT = [("personne", r"personne|person|human|humain|people"), ("animal", r"animal|pet|chat|chien"),
+          ("vehicule", r"vehicule|vehicle|voiture|car_"), ("pleurs", r"pleurs|cry|bebe|baby"),
+          ("visage", r"visage|face"), ("colis", r"colis|package|livraison")]
+DETECT_LABEL = {"personne": "Personne", "animal": "Animal", "vehicule": "Véhicule", "pleurs": "Pleurs", "visage": "Visage", "colis": "Colis"}
+
+
+def detection_entities(c):
+    """Capteurs de détection IA de la caméra (Reolink, Imou) : [(type, entité)] hors capteur de mouvement."""
+    prefix = (c["ha_map"].get("prefix") or "").lower()
+    if not prefix:
+        return []
+    out = []
+    for e in sorted(ha._states):
+        if not e.startswith("binary_sensor.") or prefix not in e or e == c["ha_map"].get("motion"):
+            continue
+        kind = next((k for k, rx in DETECT if re.search(rx, e.split(".", 1)[1])), None)
+        if kind and not any(k == kind for k, _ in out):
+            out.append((kind, e))
+    return out
+
+
+def detection_info(c):
+    res = []
+    for kind, e in detection_entities(c):
+        s = ha.state(e) or {}
+        res.append({"kind": kind, "label": DETECT_LABEL[kind], "entity_id": e, "on": s.get("state") == "on",
+                    "last_changed": s.get("last_changed")})
+    return res
 
 
 def media_url(m):
@@ -429,7 +462,7 @@ def status():
             "recording_count": sum(1 for c in cams if engine.running("record:" + c["id"])),
             "archive_count": sum(1 for _ in store.RECORDINGS.rglob("*.mp4")),
             "ffmpeg": engine.ffmpeg_ok(), "home_assistant": ha.available(), "guest": guest_mode(),
-            "disk": engine.disk()}
+            "disk": engine.disk(), "vault": store.vault_usage()}
 
 
 @app.get("/api/dashboard")
@@ -842,6 +875,11 @@ def replay_file(camera_id: str, filename: str, request: Request):
     target = (folder / filename).resolve()
     if target.parent != folder or not target.is_file():
         raise HTTPException(404, "Archive introuvable")
+    return ranged_file(target, request)
+
+
+def ranged_file(target, request, media_type="video/mp4"):
+    """Sert un fichier avec prise en charge des plages d'octets (lecture et déplacement dans les vidéos)."""
     size = target.stat().st_size
     start, end = 0, size - 1
     rng = request.headers.get("range", "")
@@ -871,7 +909,7 @@ def replay_file(camera_id: str, filename: str, request: Request):
     headers = {"Accept-Ranges": "bytes", "Content-Length": str(length), "Cache-Control": "no-store"}
     if m:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    return StreamingResponse(chunks(), status_code=206 if m else 200, media_type="video/mp4", headers=headers)
+    return StreamingResponse(chunks(), status_code=206 if m else 200, media_type=media_type, headers=headers)
 
 
 class RemotePlayback(BaseModel):
@@ -980,6 +1018,210 @@ def delete_recording(camera_id: str, filename: str):
     target.unlink()
     store.event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- activité (frise de relecture)
+@app.get("/api/replay/activity")
+async def replay_activity(camera_id: str, day: str):
+    """Plages de mouvement et de détections IA de la journée, d'après l'historique de Home Assistant."""
+    owner_only()
+    c = cam_or_404(camera_id)
+    start, end, d = day_bounds(day)
+    await ha.refresh_states()
+    ents = {}
+    if c["ha_map"].get("motion"):
+        ents[c["ha_map"]["motion"]] = "mouvement"
+    for kind, e in detection_entities(c):
+        ents[e] = kind
+    out = {"day": day, "camera_id": camera_id, "lanes": {}}
+    if not ents or not ha.available():
+        return out
+    stop = min(datetime.fromisoformat(end), datetime.now(timezone.utc))
+    path = (f"/history/period/{quote(start)}?end_time={quote(stop.isoformat(timespec='seconds'))}"
+            f"&filter_entity_id={','.join(ents)}&minimal_response&no_attributes&significant_changes_only=0")
+    try:
+        data = await ha.request("GET", path, timeout=20) or []
+    except ha.HAError:
+        return out
+    for series in data:
+        if not series:
+            continue
+        ent = series[0].get("entity_id")
+        kind = ents.get(ent)
+        if not kind:
+            continue
+        spans, on_at = [], None
+        for x in series:
+            t = x.get("last_changed") or x.get("last_updated")
+            if not t:
+                continue
+            if x.get("state") == "on" and on_at is None:
+                on_at = t
+            elif x.get("state") != "on" and on_at is not None:
+                spans.append([on_at, t]); on_at = None
+        if on_at is not None:
+            spans.append([on_at, stop.isoformat(timespec="seconds")])
+        out["lanes"][kind] = spans
+    return out
+
+
+# ---------------------------------------------------------------- coffre-fort
+VAULT_TOKENS = {}  # jeton → expiration (monotonic)
+VAULT_TTL = 15 * 60
+
+
+def vault_guard(token=""):
+    owner_only()
+    if not store.vault_pin_hash():
+        return
+    now_m = time.monotonic()
+    for k in [k for k, v in VAULT_TOKENS.items() if v < now_m]:
+        VAULT_TOKENS.pop(k, None)
+    if token not in VAULT_TOKENS:
+        raise HTTPException(401, "Coffre-fort verrouillé : saisissez votre code.")
+    VAULT_TOKENS[token] = now_m + VAULT_TTL
+
+
+def public_vault(item, token=""):
+    k = f"?k={token}" if token else ""
+    out = dict(item)
+    out["url"] = f"api/vault/file/{item['id']}{k}"
+    out["thumb_url"] = f"api/vault/file/{item['id']}{k}{'&' if k else '?'}thumb=1" if item.get("thumb") else ""
+    out["is_video"] = item["file"].endswith(".mp4")
+    return out
+
+
+class VaultPin(BaseModel):
+    pin: str = Field(default="", max_length=8)
+
+
+class VaultNewPin(BaseModel):
+    current: str = Field(default="", max_length=8)
+    pin: str = Field(default="", max_length=8)
+
+
+class VaultExtract(BaseModel):
+    camera_id: str
+    start: str
+    end: str
+    title: str = Field(default="", max_length=120)
+
+
+class VaultEdit(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+def _vault_time(v):
+    try:
+        t = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "Horodatage invalide")
+    return t if t.tzinfo else t.replace(tzinfo=engine.local_tz())
+
+
+@app.get("/api/vault/status")
+def vault_status():
+    owner_only()
+    return {"locked": bool(store.vault_pin_hash()), **store.vault_usage()}
+
+
+@app.post("/api/vault/unlock")
+def vault_unlock(body: VaultPin):
+    owner_only()
+    if not store.check_vault_pin(body.pin):
+        store.event("vault_denied", "Coffre-fort : code erroné")
+        time.sleep(1)  # ralentit les essais
+        raise HTTPException(403, "Code incorrect")
+    token = secrets.token_urlsafe(18)
+    VAULT_TOKENS[token] = time.monotonic() + VAULT_TTL
+    return {"ok": True, "token": token, "ttl": VAULT_TTL}
+
+
+@app.post("/api/vault/pin")
+def vault_pin(body: VaultNewPin):
+    owner_only()
+    if not store.check_vault_pin(body.current):
+        raise HTTPException(403, "Code actuel incorrect")
+    if body.pin and not re.fullmatch(r"\d{4,8}", body.pin):
+        raise HTTPException(400, "Le code doit faire 4 à 8 chiffres.")
+    store.set_vault_pin(body.pin)
+    VAULT_TOKENS.clear()
+    store.event("vault_pin", "Code du coffre-fort " + ("modifié" if body.pin else "retiré"))
+    return {"ok": True, "locked": bool(body.pin)}
+
+
+@app.get("/api/vault")
+def vault_list(request: Request):
+    tok = request.headers.get("x-vault-token", "")
+    vault_guard(tok)
+    return {"items": [public_vault(i, tok) for i in store.vault_items()], **store.vault_usage()}
+
+
+@app.post("/api/vault/extract")
+async def vault_extract(body: VaultExtract, request: Request):
+    vault_guard(request.headers.get("x-vault-token", ""))
+    c = cam_or_404(body.camera_id)
+    a, b = _vault_time(body.start), _vault_time(body.end)
+    if b <= a:
+        raise HTTPException(400, "La fin doit être après le début.")
+    if (b - a).total_seconds() > 3600:
+        raise HTTPException(400, "Une heure au maximum par extrait.")
+    try:
+        iid = await engine.vault_extract(c, a, b, body.title.strip())
+    except RuntimeError as exc:
+        raise HTTPException(404, str(exc))
+    return {"ok": True, "id": iid}
+
+
+@app.post("/api/vault/incident/{incident_id}")
+def vault_incident(incident_id: int, request: Request):
+    vault_guard(request.headers.get("x-vault-token", ""))
+    inc = store.incident(incident_id)
+    if not inc:
+        raise HTTPException(404, "Événement introuvable")
+    try:
+        iid = engine.vault_from_incident(inc)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(404, str(exc))
+    return {"ok": True, "id": iid}
+
+
+@app.patch("/api/vault/{item_id}")
+def vault_edit(item_id: int, body: VaultEdit, request: Request):
+    vault_guard(request.headers.get("x-vault-token", ""))
+    if not store.vault_item(item_id):
+        raise HTTPException(404, "Élément introuvable")
+    store.update_vault(item_id, title=body.title, note=body.note)
+    return {"ok": True}
+
+
+@app.delete("/api/vault/{item_id}")
+def vault_delete(item_id: int, request: Request, confirm: bool = False):
+    vault_guard(request.headers.get("x-vault-token", ""))
+    if not confirm:
+        raise HTTPException(400, "Confirmation requise")
+    item = store.vault_item(item_id)
+    if not item or not store.delete_vault(item_id):
+        raise HTTPException(404, "Élément introuvable")
+    store.event("vault_deleted", f"Coffre-fort : « {item['title']} » supprimé", item["camera_id"])
+    return {"ok": True}
+
+
+@app.get("/api/vault/file/{item_id}")
+def vault_file(item_id: int, request: Request, k: str = "", thumb: bool = False, download: bool = False):
+    vault_guard(k or request.headers.get("x-vault-token", ""))
+    item = store.vault_item(item_id)
+    if not item:
+        raise HTTPException(404, "Élément introuvable")
+    target = store._vault_path(item["thumb"] if thumb else item["file"])
+    if not target or not target.is_file():
+        raise HTTPException(404, "Fichier introuvable")
+    if download:
+        return FileResponse(target, filename=f"{item['camera_id']}_{target.name}")
+    if target.suffix == ".jpg":
+        return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    return ranged_file(target, request)
 
 
 # ---------------------------------------------------------------- réglages et Home Assistant

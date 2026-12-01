@@ -1,4 +1,4 @@
-/* SENTINEL VMS – carte Lovelace premium (0.4.0)
+/* SENTINEL VMS – carte Lovelace premium (0.8.0)
  *
  *   type: custom:sentinel-vms-card
  *   mode: app                 # app (défaut) : l'application complète avec son menu ; compact : carte résumée
@@ -13,7 +13,7 @@
  * La carte parle à SENTINEL par l'Ingress Home Assistant : il faut un compte administrateur.
  */
 (() => {
-  const VERSION = "0.5.0";
+  const VERSION = "0.8.0";
   const HLS_SRC = "https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js";
   const PALETTE = ["#5ff0ff", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa"];
   const CAT = { personne: "Personne", animal: "Animal", vehicule: "Véhicule", livraison: "Livraison", mouvement: "Mouvement", capture: "Capture", manuel: "Manuel", autre: "Autre" };
@@ -98,7 +98,8 @@
   `;
 
   class SentinelVmsCard extends HTMLElement {
-    static getStubConfig() { return { title: "Caméras", quality: "sd", show_events: true, show_shortcuts: true }; }
+    static getStubConfig() { return { mode: "compact", title: "Caméras", quality: "sd", show_events: true, show_shortcuts: true }; }
+    static getConfigElement() { return document.createElement("sentinel-vms-card-editor"); }
     setConfig(config) {
       this._config = { addon: "sentinel_vms", mode: "app", quality: "sd", show_events: true, show_shortcuts: true, ...config };
       this._tiles = new Map();
@@ -305,8 +306,42 @@
   }
 
   if (!customElements.get("sentinel-vms-card")) customElements.define("sentinel-vms-card", SentinelVmsCard);
+
+  /** Éditeur visuel (Ajouter une carte → SENTINEL VMS) : aucun YAML à écrire. */
+  class SentinelVmsCardEditor extends HTMLElement {
+    setConfig(config) { this._config = { ...config }; this._draw(); }
+    set hass(h) { this._hass = h; if (this._form) this._form.hass = h; else this._draw(); }
+    _schema() {
+      const app = (this._config.mode || "app") === "app";
+      return [
+        { name: "mode", selector: { select: { mode: "box", options: [{ value: "compact", label: "Carte : direct, détections, raccourcis" }, { value: "app", label: "Application complète (menu, relecture, coffre-fort)" }] } } },
+        { name: "title", selector: { text: {} } },
+        ...(app ? [{ name: "height", selector: { text: {} } }] : [
+          { name: "quality", selector: { select: { mode: "dropdown", options: [{ value: "sd", label: "Légère (SD, recommandé)" }, { value: "hd", label: "Haute définition (HD)" }] } } },
+          { name: "cameras", selector: { text: { multiple: true } } },
+          { type: "grid", name: "", schema: [{ name: "show_events", selector: { boolean: {} } }, { name: "show_shortcuts", selector: { boolean: {} } }] },
+        ]),
+      ];
+    }
+    _draw() {
+      if (!this._hass || !this._config) return;
+      if (!this._form) {
+        this._form = document.createElement("ha-form");
+        this._form.computeLabel = (x) => ({ mode: "Affichage", title: "Titre", height: "Hauteur (ex. 100vh, 720px)", quality: "Qualité du direct", cameras: "Caméras affichées (identifiants SENTINEL, vide = toutes)", show_events: "Dernières détections", show_shortcuts: "Raccourcis" }[x.name] || x.name);
+        this._form.addEventListener("value-changed", (e) => {
+          const cfg = { ...e.detail.value };
+          Object.keys(cfg).forEach((k) => { if (cfg[k] === "" || (Array.isArray(cfg[k]) && !cfg[k].length)) delete cfg[k]; });
+          this._config = cfg; this._form.schema = this._schema();
+          this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: cfg }, bubbles: true, composed: true }));
+        });
+        this.appendChild(this._form);
+      }
+      this._form.hass = this._hass; this._form.data = { mode: "app", ...this._config }; this._form.schema = this._schema();
+    }
+  }
+  if (!customElements.get("sentinel-vms-card-editor")) customElements.define("sentinel-vms-card-editor", SentinelVmsCardEditor);
   window.customCards = window.customCards || [];
   if (!window.customCards.find((c) => c.type === "sentinel-vms-card"))
-    window.customCards.push({ type: "sentinel-vms-card", name: "SENTINEL VMS", description: "Caméras en direct, détections IA et raccourcis de SENTINEL", preview: false, documentationURL: "https://github.com/nktine/sentinel-vms" });
+    window.customCards.push({ type: "sentinel-vms-card", name: "SENTINEL VMS", description: "Vidéosurveillance SENTINEL : caméras en direct, détections IA, raccourcis, ou l'application complète", preview: true, documentationURL: "https://github.com/nktine/sentinel-vms" });
   console.info(`%c SENTINEL VMS %c carte ${VERSION} `, "background:#3d7bff;color:#fff;font-weight:700;border-radius:4px 0 0 4px", "background:#0b1424;color:#5ff0ff;border-radius:0 4px 4px 0");
 })();

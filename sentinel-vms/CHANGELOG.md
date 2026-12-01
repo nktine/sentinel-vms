@@ -1,5 +1,13 @@
 # Journal des modifications
 
+## 0.8.0 — Coffre-fort, téléphone et tablette
+- Coffre-fort : passages de l'enregistrement continu (bouton 🔒 de la Relecture, 30 s à 1 h) et détections (« Mettre au coffre-fort ») copiés à part, jamais purgés par la durée de conservation ; titre et note modifiables, téléchargement, suppression confirmée ; code facultatif à 4–8 chiffres (Réglages → Stockage), verrouillage automatique après 15 min d'inactivité.
+- Relecture : frise d'activité sous les archives (mouvement, personne, autres détections) tirée de l'historique Home Assistant, barres hautes et lisibles.
+- Direct : détections IA en cours sur la vignette (personne, animal, véhicule, pleurs…) ; dernières détections en vignettes compactes.
+- Téléphone : vidéo, puis commandes de la caméra (joystick, contrôles, actions en grille), puis détections ; relecture avec vidéo fixe en haut, barre de lecture en grille tactile, frise agrandie ; fenêtres en panneau bas ; barre de navigation à 6 entrées.
+- Tablette et petits écrans de PC : commandes de la caméra sous la vidéo en colonnes, relecture qui tient à l'écran, barre de lecture sur une ligne.
+- Carte Lovelace : éditeur visuel (Ajouter une carte → SENTINEL VMS), aperçu dans la liste, mode carte compacte proposé par défaut.
+
 ## 0.7.1
 - Test de connexion par le relais go2rtc quand il est configuré : plus de délai dépassé avec les caméras Reolink, qui acceptent peu de connexions directes.
 

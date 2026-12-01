@@ -797,3 +797,94 @@ def recording_start(path: Path):
     except ValueError:
         return None
 
+
+
+# ---------------------------------------------------------------- coffre-fort
+def archive_segments(camera_id):
+    """Segments d'enregistrement continu d'une caméra : [(début, fin, chemin)] triés."""
+    folder = store.RECORDINGS / camera_id
+    out = []
+    for f in sorted(folder.glob("*.mp4")) if folder.exists() else []:
+        start = recording_start(f)
+        if not start:
+            continue
+        st = f.stat()
+        if st.st_size < 50000:
+            continue
+        end = max(start.timestamp() + 1, min(st.st_mtime, start.timestamp() + 300))
+        out.append((start.timestamp(), end, f))
+    return out
+
+
+async def _vault_thumb(video, name, at=1.0):
+    thumb = store.VAULT / name
+    try:
+        await run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(at), "-i", str(video), "-frames:v", "1",
+                   "-vf", "scale=480:-2", "-q:v", "4", "-y", str(thumb)], timeout=30)
+    except asyncio.TimeoutError:
+        return ""
+    return thumb.name if thumb.exists() else ""
+
+
+async def vault_extract(c, start, end, title=""):
+    """Copie une plage de l'enregistrement continu (archives SENTINEL) dans le coffre-fort, sans réencodage."""
+    a, b = start.timestamp(), end.timestamp()
+    segs = [s for s in archive_segments(c["id"]) if s[1] > a and s[0] < b]
+    if not segs:
+        raise RuntimeError("Aucune archive SENTINEL sur cette plage : rien à mettre au coffre-fort.")
+    store.VAULT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.fromtimestamp(max(a, segs[0][0])).strftime("%Y%m%d_%H%M%S")
+    base = f"{c['id']}_{stamp}_{int(time.time()) % 100000}"
+    target = store.VAULT / f"{base}.mp4"
+    listing = store.VAULT / f"{base}.txt"
+    listing.write_text("".join(f"file '{s[2].as_posix()}'\n" for s in segs))
+    offset = max(0.0, a - segs[0][0])
+    length = min(b, segs[-1][1]) - max(a, segs[0][0])
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-ss", f"{offset:.2f}", "-t", f"{max(1.0, length):.2f}", "-map", "0:v:0", "-an", "-c", "copy",
+            "-movflags", "+faststart", "-y", str(target)]
+    if (c.get("codec") or "") in ("hevc", "h265"):
+        args[-2:-2] = ["-tag:v", "hvc1"]
+    try:
+        rc, _, err = await run(args, timeout=180, with_err=True)
+    except asyncio.TimeoutError:
+        rc, err = 1, b"timeout"
+    finally:
+        listing.unlink(missing_ok=True)
+    if rc != 0 or not target.exists() or target.stat().st_size < 10000:
+        target.unlink(missing_ok=True)
+        log.warning("vault extract failed %s: %s", c["id"], _clean(err.decode("utf-8", "replace"))[-300:])
+        raise RuntimeError("Extraction impossible depuis les archives.")
+    thumb = await _vault_thumb(target, f"{base}.jpg")
+    real_start = datetime.fromtimestamp(max(a, segs[0][0]), local_tz())
+    real_end = datetime.fromtimestamp(min(b, segs[-1][1]), local_tz())
+    iid = store.add_vault(c["id"], target.name, "extrait", title or f"{c['name']} · {real_start.strftime('%d/%m %H:%M')}",
+                          thumb=thumb, started_at=real_start.isoformat(timespec="seconds"),
+                          ended_at=real_end.isoformat(timespec="seconds"), duration=length)
+    store.event("vault_added", f"Coffre-fort : extrait de {int(length)} s ({c['name']})", c["id"])
+    return iid
+
+
+def vault_from_incident(incident, title=""):
+    """Copie le clip (ou la meilleure image) d'une détection dans le coffre-fort."""
+    clip = next((m for m in incident["media"] if m["kind"] == "clip"), None)
+    snap = next((m for m in incident["media"] if m["kind"] == "snapshot"), None)
+    src = clip or snap
+    if not src:
+        raise RuntimeError("Cette détection n'a ni clip ni image.")
+    store.VAULT.mkdir(parents=True, exist_ok=True)
+    base = f"{incident['camera_id']}_det{incident['id']}_{int(time.time()) % 100000}"
+    ext = Path(src["file"]).suffix or ".jpg"
+    target = store.VAULT / f"{base}{ext}"
+    shutil.copyfile(store.EVENT_MEDIA / Path(src["file"]).name, target)
+    thumb = ""
+    if snap:
+        thumb = f"{base}_t.jpg"
+        shutil.copyfile(store.EVENT_MEDIA / Path(snap["file"]).name, store.VAULT / thumb)
+    label = incident.get("summary") or incident.get("category") or "Détection"
+    iid = store.add_vault(incident["camera_id"], target.name, "detection" if clip else "image", title or label,
+                          note=(incident.get("analysis") or {}).get("detail", "") if isinstance(incident.get("analysis"), dict) else "",
+                          thumb=thumb, started_at=incident["started_at"], ended_at=incident.get("ended_at") or incident["started_at"],
+                          duration=float(clip.get("duration") or 0) if clip else 0)
+    store.event("vault_added", f"Coffre-fort : détection #{incident['id']}", incident["camera_id"])
+    return iid
