@@ -25,7 +25,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -260,11 +260,23 @@ class PrivacyCfg(BaseModel):
     night_watch: bool = True
     phones: list[str] = Field(default_factory=list, max_length=10)
     tv_off_minutes: int = Field(default=15, ge=0, le=240)
+    when: Literal["all", "any"] = "all"
+    night_entity: str = ""
 
     @field_validator("phones")
     @classmethod
     def v(cls, xs):
         return [_entity_or_empty(x) for x in xs if x]
+
+    @field_validator("night_entity")
+    @classmethod
+    def vn(cls, x):
+        return _entity_or_empty(x, {"input_boolean", "switch"})
+
+
+class AutomationsCfg(BaseModel):
+    detection: bool = True
+    night_reset: bool = False
 
 
 class Go2rtcCfg(BaseModel):
@@ -294,6 +306,7 @@ class SettingsModel(BaseModel):
     privacy: PrivacyCfg = PrivacyCfg()
     go2rtc: Go2rtcCfg = Go2rtcCfg()
     nvr: NvrCfg = NvrCfg()
+    automations: AutomationsCfg = AutomationsCfg()
 
     @field_validator("shortcuts")
     @classmethod
@@ -1065,6 +1078,71 @@ async def replay_activity(camera_id: str, day: str):
     return out
 
 
+# ---------------------------------------------------------------- automatisations Home Assistant en double
+AUTO_ROLES = [
+    ("privacy", r"vie.?priv|confidential|privacy"),
+    ("night_reset", r"mode.?nuit|night.?mode"),
+    ("clips", r"clip"),
+    ("detection", r"analyse|detection|ia_|_ia$|notification"),
+]
+
+
+def _norm(text):
+    t = (text or "").lower()
+    for a, b in (("é", "e"), ("è", "e"), ("ê", "e"), ("à", "a"), ("ç", "c")):
+        t = t.replace(a, b)
+    return t
+
+
+def ha_duplicates():
+    """Automatisations Home Assistant qui font déjà ce que SENTINEL sait faire (caméras uniquement)."""
+    out = []
+    for e, st in sorted(ha._states.items()):
+        if not e.startswith("automation."):
+            continue
+        name = (st.get("attributes") or {}).get("friendly_name") or e
+        text = _norm(e + " " + name)
+        if not re.search(r"cam|camera|video", text) or re.search(r"nettoyage|purge|cleanup|codec|flux|go2rtc", text):
+            continue
+        role = next((r for r, rx in AUTO_ROLES if re.search(rx, text)), None)
+        if not role:
+            continue
+        out.append({"entity_id": e, "name": name, "role": role, "on": st.get("state") == "on",
+                    "last_triggered": (st.get("attributes") or {}).get("last_triggered")})
+    return out
+
+
+class AutoToggle(BaseModel):
+    entity_ids: list[str] = Field(default_factory=list, max_length=30)
+    enable: bool = False
+
+
+@app.get("/api/automations")
+async def automations():
+    owner_only()
+    await ha.refresh_states(0)
+    cfg = store.settings()
+    return {"sentinel": cfg["automations"], "privacy_auto": cfg["privacy"]["auto"], "ha": ha_duplicates()}
+
+
+@app.post("/api/automations/ha")
+async def automations_toggle(body: AutoToggle):
+    """Met en pause (ou réactive) des automatisations Home Assistant en double, uniquement parmi celles détectées."""
+    owner_only()
+    await ha.refresh_states(0)
+    allowed = {a["entity_id"] for a in ha_duplicates()}
+    ids = [e for e in body.entity_ids if e in allowed]
+    if not ids:
+        raise HTTPException(400, "Aucune automatisation reconnue.")
+    try:
+        await ha.call("automation", "turn_on" if body.enable else "turn_off", {"entity_id": ids})
+    except ha.HAError as exc:
+        ha_error(exc)
+    names = ", ".join(ha.friendly(e) for e in ids)
+    store.event("ha_automations", ("Réactivées" if body.enable else "Mises en pause") + f" dans Home Assistant : {names}")
+    return {"ok": True, "count": len(ids)}
+
+
 # ---------------------------------------------------------------- coffre-fort
 VAULT_TOKENS = {}  # jeton → expiration (monotonic)
 VAULT_TTL = 15 * 60
@@ -1349,7 +1427,7 @@ async def setup_pickers():
         pass
     phones = [e for e in by("binary_sensor", "sensor") if re.search(r"charg|battery_state|etat_de_la_batterie", e)]
     return {
-        "people": _names(by("person")),
+        "people": _names(by("person") + [e for e in by("binary_sensor") if re.search(r"present|presence", e)]),
         "engines": _names(by("ai_task")),
         "notify": [{"entity_id": n, "name": n.replace("notify.mobile_app_", "").replace("_", " ").title(), "state": ""} for n in notify],
         "guest": _names(by("input_boolean", "switch")),

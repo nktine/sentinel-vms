@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=0.8.0">
+<link rel="stylesheet" href="assets/style.css?v=0.9.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -21,7 +21,7 @@
       <button class="nav owner" data-view="maintenance" title="Maintenance (M)"><svg viewBox="0 0 24 24"><path d="M21.7 18.6l-8.4-8.4a5.5 5.5 0 0 0-7-7l3.5 3.5-2.6 2.6L3.7 5.8a5.5 5.5 0 0 0 7 7l8.4 8.4a1.8 1.8 0 0 0 2.6-2.6z"/></svg><span>Maintenance</span></button>
       <button class="nav owner" data-view="settings" title="Réglages"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Réglages</span></button>
     </nav>
-    <div class="rail-foot"><i id="haDot" class="dot"></i><small id="version">0.8.0</small></div>
+    <div class="rail-foot"><i id="haDot" class="dot"></i><small id="version">0.9.0</small></div>
   </aside>
 
   <main>
@@ -128,7 +128,7 @@
     </section>
 
     <section id="view-settings" class="view hidden">
-      <div class="settings-tabs" id="settingsTabs"><button data-stab="cameras" class="on">Caméras</button><button data-stab="detection">Détection et IA</button><button data-stab="home">Maison, TV et raccourcis</button><button data-stab="privacy">Vie privée</button><button data-stab="storage">Stockage</button></div>
+      <div class="settings-tabs" id="settingsTabs"><button data-stab="cameras" class="on">Caméras</button><button data-stab="detection">Détection et IA</button><button data-stab="home">Maison et raccourcis</button><button data-stab="automations">Automatisations</button><button data-stab="storage">Stockage</button></div>
       <div id="settingsBody"></div>
     </section>
   </main>
@@ -137,7 +137,7 @@
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=0.8.0"></script>
+<script src="assets/app.js?v=0.9.0"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

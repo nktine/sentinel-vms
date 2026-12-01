@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.8.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.9.0 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -93,7 +93,7 @@ async function refresh() {
     $("#guestPill").classList.toggle("hidden", !d.guest);
     $("#haDot").classList.toggle("on", d.home_assistant);
     $("#version").textContent = d.version;
-    $("#tvBtn").classList.toggle("hidden", !d.tv);
+    $("#tvBtn").classList.add("hidden");
     renderFilter();
     if (S.view === "live") { first ? renderLive() : updateLive(); renderRecent(); renderShortcuts(); }
     const todo = [];
@@ -446,7 +446,7 @@ function renderDock(force) {
     <div class="dk-sec"><h3>Actions</h3><div class="actions">
       ${!guest ? `<button class="btn" data-dk="shot" ${masked ? "disabled" : ""}>${ICON.shot} Capture</button><button class="btn" data-dk="rec" ${masked ? "disabled" : ""}>${ICON.rec} Clip 30 s</button><button class="btn" data-dk="replay">${ICON.replay} Relecture</button>` : ""}
       <button class="btn" data-dk="full" ${masked ? "disabled" : ""}>${ICON.full} Plein écran</button><button class="btn" data-dk="solo">${S.solo ? ICON.shrink + " Mosaïque" : ICON.expand + " Seule"}</button>
-      ${S.dash.tv && !guest ? `<button class="btn" data-dk="tv">${ICON.tv} Sur la TV</button>` : ""}</div></div>
+      </div></div>
     ${!guest && more.length ? `<details class="dk-more"><summary>Plus de réglages (${more.length})</summary><div class="toggles">${more.map((x) => `<div class="tg"><span>${esc(x.label)}</span><button class="switch ${entState(c, x.ent) === "on" ? "on" : ""}" data-qt="${esc(x.ent)}"></button></div>`).join("")}</div></details>` : ""}`;
   if (S.dockMoreOpen) { const d = $(".dk-more", dock); if (d) d.open = true; }
 }
@@ -619,13 +619,13 @@ $("#lightbox").addEventListener("click", async (e) => {
 });
 
 // ---------------------------------------------------------------- relecture (NVR pro)
-const SRC = { local: "Archives SENTINEL", camera: "Carte SD", nvr: "Enregistreur Imou" };
+const SRC = { local: "Archives SENTINEL", camera: "Carte SD" };
 const SPEEDS = [0.5, 1, 2, 4, 8, 16];
 const ZOOMS = [["24 h", 864e5], ["6 h", 216e5], ["1 h", 36e5], ["15 min", 9e5]];
 const R = () => S.replay;
 async function openReplay() {
   fillCamSelect($("#rCam"), false);
-  if (S.settingsNvr === undefined) S.settingsNvr = await api("api/settings").then((x) => !!x.nvr?.ip).catch(() => false);
+
   if (R().cam) $("#rCam").value = R().cam; else R().cam = $("#rCam").value;
   if (!R().day) R().day = ymd(new Date());
   R().src = R().src || "local"; R().speed = R().speed || 1;
@@ -646,7 +646,7 @@ async function loadReplay() {
   R().act = null;
   const key = R().cam + R().day;
   api(`api/replay/activity?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`).then((a) => { if (R().cam + R().day === key) { R().act = a.lanes || {}; renderTimeline(); } }).catch(() => {});
-  if (R().src === "local" && !R().data.segments.length && !R().userSrc && S.settingsNvr) { R().src = "nvr"; renderSrc(); }
+
   renderTimeline(); renderEvents();
 }
 const dayStart = () => new Date(R().day + "T00:00:00");
@@ -677,7 +677,7 @@ function renderTimeline() {
   const mins = d.segments.reduce((a, s) => a + (new Date(s.end) - new Date(s.start)) / 60000, 0);
   const c = camById(R().cam);
   $("#rInfo").textContent = remote ? `${SRC[R().src]} · ${d.incidents.length} événement(s)`
-    : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Enregistreur Imou »`;
+    : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Carte SD »`;
   updateCursor();
 }
 function renderEvents() {
@@ -720,7 +720,7 @@ function seekTo(when) {
   if (k < 0) {
     const nxt = d.segments.findIndex((s) => new Date(s.start) > t);
     if (nxt >= 0 && new Date(d.segments[nxt].start) - t < 600000) return playSeg(nxt, 0);
-    return toast("Aucune archive SENTINEL à cet instant : essayez « Enregistreur Imou »");
+    return toast("Aucune archive SENTINEL à cet instant : essayez « Carte SD »");
   }
   playSeg(k, (t - new Date(d.segments[k].start)) / 1000);
 }
@@ -767,7 +767,7 @@ function speedBadge() {
 }
 function setSpeed(x) {
   R().speed = x; const v = $("#rVideo"); v.playbackRate = x; renderSpeed(); speedBadge();
-  if (R().remote && x > 4) toast("Enregistreur : au-delà de 4×, la lecture peut marquer des pauses le temps de charger");
+  if (R().remote && x > 4) toast("Carte SD : au-delà de 4×, la lecture peut marquer des pauses le temps de charger");
 }
 function jumpEvent(dir) {
   const now = replayNow() || new Date(dir > 0 ? dayStart() : Date.now());
@@ -1084,7 +1084,7 @@ function cameraForm(c, i) {
     <div class="form" style="margin-top:14px">
       ${streamSel("Flux temps réel HD (go2rtc)", "go2rtc_hd", c.go2rtc?.hd, SETUP.go2rtc?.cameras?.[c.id]?.hd)}
       ${streamSel("Flux temps réel léger (go2rtc)", "go2rtc_sd", c.go2rtc?.sd, SETUP.go2rtc?.cameras?.[c.id]?.sd)}
-      ${fld("Voie sur l'enregistreur Imou", "nvr_channel", c.nvr_channel || "", { type: "number", ph: "1", hint: "Numéro de la caméra sur le NVR, pour sa relecture" })}
+
     </div>
     <details class="adv"><summary>Modifier les entités une par une</summary><div class="form">
       ${fld("Mot-clé", "ha.prefix", c.ha.prefix)}${fld("Mouvement", "ha.motion", c.ha.motion)}${fld("Confidentialité", "ha.privacy", c.ha.privacy)}
@@ -1126,23 +1126,49 @@ function renderSettings() {
   if (S.stab === "home") html = `${step(1, "Qui habite ici ?", "Sert à savoir si la maison est vide.")}
       ${multi("Occupants", "presence.people", p.people, P.people)}
       <div class="form">${single("Mode invités", "presence.guest_entity", p.guest_entity, P.guest, "Allumé = accès limité au direct.")}${single("Alarme", "presence.alarm_entity", p.alarm_entity, P.alarm)}</div>
-      ${step(2, "TV du salon", "Le bouton TV affiche la mosaïque de l'enregistreur Imou.")}
-      <div class="form">${single("TV", "tv.media_player", tv.media_player, P.media_player)}${single("Télécommande de la TV", "tv.remote", tv.remote, P.remote)}${fld("Entrée de l'enregistreur", "tv.command", tv.command, { hint: "TV_INPUT_HDMI_3 pour HDMI 3" })}${fld("Nom de la source attendue", "tv.source_match", tv.source_match)}</div>
-      ${step(3, "Raccourcis de la vue Direct", "")}
+
+
+      ${step(2, "Raccourcis de la vue Direct", "")}
       <div class="field full">${hidden("shortcuts", list(s.shortcuts))}<div class="taglist" id="scTags">${s.shortcuts.map((e) => `<span class="tag">${esc((P.shortcuts || []).find((x) => x.entity_id === e)?.name || (S.dash?.shortcuts || []).find((x) => x.entity_id === e)?.name || e)}<button type="button" data-untag="${esc(e)}">✕</button></span>`).join("") || '<span class="muted">Aucun raccourci.</span>'}</div>
       <div style="display:flex;gap:8px;margin-top:8px"><select id="scAdd" style="flex:1"><option value="">Ajouter un raccourci…</option>${(P.shortcuts || []).filter((x) => !s.shortcuts.includes(x.entity_id)).map((x) => `<option value="${esc(x.entity_id)}">${esc(x.name)}</option>`).join("")}</select></div></div>`;
-  if (S.stab === "privacy") html = `<p class="muted">Si une automatisation Home Assistant masque déjà vos caméras, laissez cette option désactivée.</p>
-      <div class="opts">${toggle("Vie privée automatique", "Masque les caméras choisies quand tous les occupants sont à la maison.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "La nuit (téléphones en charge, TV éteinte), les caméras se réactivent pour surveiller.", "privacy.night_watch", pv.night_watch)}</div>
-      ${multi("Caméras concernées", "privacy.cameras", pv.cameras, cams.map((c) => ({ entity_id: c.id, name: c.name })))}
-      ${multi("Charge des téléphones", "privacy.phones", pv.phones, P.phones)}
-      <div class="form">${fld("TV éteinte depuis au moins (minutes)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>`;
+  if (S.stab === "automations") {
+    if (!S.autos) { api("api/automations").then((r) => { S.autos = r; if (S.stab === "automations") renderSettings(); }).catch((e) => { S.autos = { ha: [], err: e.message }; renderSettings(); }); }
+    const A = S.autos || { ha: [] }; const au = s.automations || { detection: true, night_reset: false };
+    const dups = (roles) => (A.ha || []).filter((x) => roles.includes(x.role));
+    const dupHtml = (roles, active) => { const xs = dups(roles); if (!S.autos) return '<div class="muted autoline">Recherche des automatisations Home Assistant…</div>';
+      if (!xs.length) return '<div class="muted autoline">Aucune automatisation Home Assistant équivalente.</div>';
+      const on = xs.filter((x) => x.on && x.role !== "clips");
+      return `<div class="hadups"><div class="hadh"><b>Dans Home Assistant</b>${active && on.length ? `<button type="button" class="btn danger" data-hapause="${roles.join(",")}">${on.length > 1 ? `Mettre en pause les ${on.length} en double` : "Mettre en pause le doublon"}</button>` : ""}</div>
+        ${active && on.length ? `<div class="assist warn"><div><b>Doublon</b><span>SENTINEL et Home Assistant feraient la même chose : mettez en pause la version Home Assistant.</span></div></div>` : ""}
+        ${xs.map((x) => `<div class="harow"><span class="pill ${x.on ? "good" : ""}">${x.on ? "Active" : "En pause"}</span><span class="han">${esc(x.name)}${x.role === "clips" ? '<small>clips utilisés par d\'autres cartes : à garder si besoin</small>' : ""}</span><button type="button" class="btn" data-hatoggle="${esc(x.entity_id)}" data-enable="${x.on ? "" : "1"}">${x.on ? "Mettre en pause" : "Réactiver"}</button></div>`).join("")}</div>`; };
+    const amode = { always: "à chaque détection", absence_or_night: "en absence, la nuit ou alarme armée", off: "jamais" }[s.analysis.mode];
+    const nmode = { always: "à chaque détection", absence_night_alert: "en absence, la nuit ou sur alerte", off: "jamais" }[s.notify.mode];
+    html = `<p class="muted">SENTINEL peut assurer lui-même ces automatismes, avec vos réglages. Si la même automatisation existe dans Home Assistant, mettez-la en pause pour éviter les doublons (elle reste réactivable ici).</p>
+      <div class="autocard">${step("📷", "Détection, analyse IA et notification", `Sur chaque mouvement : images et clip, analyse IA ${esc(amode)}, notification ${esc(nmode)}.`)}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Analyse et notification des détections des caméras.", "automations.detection", au.detection)}</div>
+        <div class="foot" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn" data-stabgo="detection">Régler l'IA et les notifications</button></div>
+        ${dupHtml(["detection", "clips"], au.detection)}</div>
+      <div class="autocard">${step("🌅", "Fin du mode nuit au lever du soleil", "Remet l'interrupteur « mode nuit caméra » à off quand le soleil se lève.")}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Au lever du soleil, le mode nuit caméra se désactive.", "automations.night_reset", au.night_reset)}</div>
+        <div class="form" style="margin-top:12px">${single("Interrupteur « mode nuit caméra »", "privacy.night_entity", pv.night_entity, P.guest, "Allumé = caméras actives la nuit, même si vous êtes là.")}</div>
+        ${dupHtml(["night_reset"], au.night_reset)}</div>
+      <div class="autocard">${step("🙈", "Vie privée", "Masque les caméras quand vous êtes là ; les réactive en absence, la nuit quand tout le monde dort, ou en mode nuit caméra.")}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Vie privée automatique des caméras choisies.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "Tout le monde est là, téléphones en charge, soleil couché, TV éteinte : les caméras surveillent.", "privacy.night_watch", pv.night_watch)}</div>
+        <div class="sub">Masquer quand…</div>
+        ${radios("privacy.when", pv.when || "all", [["any", "Quelqu'un est à la maison", "Un occupant ou des invités suffisent."], ["all", "Tout le monde est à la maison", "Tous les occupants présents."]])}
+        ${multi("Caméras concernées", "privacy.cameras", pv.cameras, cams.map((c) => ({ entity_id: c.id, name: c.name })))}
+        ${multi("Charge des téléphones (veille de nuit)", "privacy.phones", pv.phones, P.phones)}
+        <div class="form">${single("TV (veille de nuit)", "tv.media_player", s.tv.media_player, P.media_player)}${fld("TV éteinte depuis au moins (minutes)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>
+        <p class="muted" style="margin:10px 0 0;font-size:12px">Les occupants se choisissent dans « Maison et raccourcis ». Le mode nuit caméra est l'interrupteur choisi plus haut.</p>
+        ${dupHtml(["privacy"], pv.auto)}</div>`;
+  }
   if (S.stab === "storage") html = `<div class="form">
       ${fld("Garder l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
       ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
       ${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>
-      ${step(2, "Enregistreur Imou (NVR)", "Pour relire ses enregistrements depuis SENTINEL. Identifiants du NVR (ceux de son interface web).")}
-      <div class="form">${fld("Adresse IP", "nvr.ip", s.nvr.ip, { ph: "192.168.1.29" })}${fld("Identifiant", "nvr.username", s.nvr.username)}${fld("Mot de passe", "nvr.password", "", { type: "password", ph: s.nvr.password_configured ? "•••••• (enregistré)" : "", attrs: 'autocomplete="new-password"' })}${fld("Port RTSP", "nvr.port", s.nvr.port, { type: "number" })}</div>
-      ${step(3, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
+
+
+      ${step(2, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
       <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras Imou (connexions limitées).", "go2rtc.restream", s.go2rtc.restream)}</div>
       <div class="form" style="margin-top:12px">${fld("Adresse du relais", "go2rtc.rtsp_base", s.go2rtc.rtsp_base)}</div>`;
   body.innerHTML = banner + `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;
@@ -1213,10 +1239,20 @@ $("#settingsBody").addEventListener("submit", async (e) => {
       await post("api/vault/pin", { current: f.elements.current?.value || "", pin }); V.token = ""; sessionStorage.removeItem("sentinel.vault");
       toast(pin ? "Code du coffre-fort enregistré" : "Code du coffre-fort retiré"); return renderSettings();
     }
-    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); refresh(); renderSettings(); }
+    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); S.autos = null; refresh(); renderSettings(); }
   } catch (er) { toast(er.message); }
 });
 $("#settingsBody").addEventListener("click", async (e) => {
+  const sg = e.target.closest("[data-stabgo]"); if (sg) { S.stab = sg.dataset.stabgo; $$("#settingsTabs button").forEach((x) => x.classList.toggle("on", x.dataset.stab === S.stab)); return renderSettings(); }
+  const hp = e.target.closest("[data-hapause]"); const ht = e.target.closest("[data-hatoggle]");
+  if (hp || ht) {
+    const roles = hp ? hp.dataset.hapause.split(",") : null;
+    const ids = hp ? (S.autos?.ha || []).filter((x) => roles.includes(x.role) && x.on && x.role !== "clips").map((x) => x.entity_id) : [ht.dataset.hatoggle];
+    const enable = ht ? !!ht.dataset.enable : false;
+    const run = async () => { try { const r = await post("api/automations/ha", { entity_ids: ids, enable }); toast(`${r.count} automatisation(s) ${enable ? "réactivée(s)" : "mise(s) en pause"} dans Home Assistant`); } catch (er) { toast(er.message); } S.autos = null; renderSettings(); };
+    if (!enable) return armed(hp || ht, "Touchez encore pour mettre en pause", run);
+    return run();
+  }
   const un = e.target.closest("[data-untag]");
   if (un) { S.settings.shortcuts = S.settings.shortcuts.filter((x) => x !== un.dataset.untag); return renderSettings(); }
   if (e.target.closest("[data-autoconf]")) return autoConfigure(e.target.closest("[data-autoconf]"));

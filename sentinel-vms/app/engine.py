@@ -410,7 +410,7 @@ async def record_clip(c, seconds, hd=None):
 # ---------------------------------------------------------------- contexte et analyse IA
 def presence_context(cfg):
     people = [p for p in cfg["presence"]["people"] if ha.valid_entity(p)]
-    home = [ha.friendly(p) for p in people if ha.value(p) == "home"]
+    home = [ha.friendly(p) for p in people if ha.value(p) in ("home", "on")]
     guest = cfg["presence"]["guest_entity"]
     alarm = cfg["presence"]["alarm_entity"]
     sun = ha.value("sun.sun")
@@ -606,7 +606,7 @@ async def handle_motion(c):
         await ha.refresh_states()
         ctx = presence_context(cfg)
         inc = store.incident(iid)
-        if not reuse or (inc and inc["analysis_state"] in ("none", "failed", "unavailable")):
+        if cfg["automations"]["detection"] and (not reuse or (inc and inc["analysis_state"] in ("none", "failed", "unavailable"))):
             if should_analyse(cfg, ctx):
                 await analyse(iid)
             if not reuse:
@@ -654,6 +654,11 @@ def privacy_rule(cfg):
     ctx = presence_context(cfg)
     if not ctx["people_known"]:
         return None
+    night_ent = p.get("night_entity") or ""
+    if night_ent and ha.value(night_ent) == "on":
+        return False  # « mode nuit caméra » forcé : la caméra surveille
+    someone = bool(ctx["home"]) or ctx["guests"]
+    present = someone if p.get("when") == "any" else ctx["all_home"]
     night_watch = False
     if p["night_watch"] and ctx["all_home"]:
         phones = [e for e in p["phones"] if ha.valid_entity(e)]
@@ -668,7 +673,23 @@ def privacy_rule(cfg):
             tv_off = s["state"] in ("off", "unavailable", "standby") and \
                 (datetime.now(timezone.utc) - changed).total_seconds() >= 60 * int(p["tv_off_minutes"])
         night_watch = charging and sun_down and tv_off
-    return ctx["all_home"] and not night_watch
+    return present and not night_watch
+
+
+SUN = {"state": None}
+
+
+async def night_reset():
+    """Fin du mode nuit au lever du soleil : remet l'interrupteur « mode nuit caméra » à off."""
+    cfg = store.settings()
+    cur = ha.value("sun.sun")
+    prev, SUN["state"] = SUN["state"], cur
+    ent = cfg["privacy"].get("night_entity") or ""
+    if not (cfg["automations"]["night_reset"] and ent and prev == "below_horizon" and cur == "above_horizon"):
+        return
+    if ha.value(ent) == "on" and ha.valid_entity(ent, {"input_boolean", "switch"}):
+        await ha.call(ent.split(".", 1)[0], "turn_off", {"entity_id": ent})
+        store.event("night_reset", f"Lever du soleil : {ha.friendly(ent)} désactivé")
 
 
 async def set_privacy(c, masked):
@@ -753,6 +774,7 @@ async def slow_loop():
                 await check_restream()
             if ha.available():
                 await apply_privacy()
+                await night_reset()
             await reap_live()
             await reconcile_recordings()
             if tick % 20 == 0:  # ~5 min
