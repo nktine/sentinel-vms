@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.9.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.9.1 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -440,7 +440,7 @@ function renderDock(force) {
         <button class="j-mid ${t?.aim ? "on" : ""}" data-dk="aim" title="Viser : touchez un point de l'image (V)">${ICON.aim}</button></div>
         <div class="zcol"><button data-dk="zin" title="Zoom +">${ICON.zin}</button><button data-dk="zreset" title="Zoom 1×">1×</button><button data-dk="zout" title="Zoom −">${ICON.zout}</button></div></div>
         <div class="dk-hint">Maintenez une flèche pour un déplacement continu.</div></div>` : ""}
-    ${c.ptz && !masked ? `<div class="dk-sec"><h3>Positions</h3>${presets.length ? `<div class="pills">${presets.map((o) => `<button data-preset="${esc(o)}">${ICON.pin}${esc(o)}</button>`).join("")}</div>` : '<div class="dk-hint">Aucune position enregistrée. Créez-en dans l\'appli ${c.brand === "reolink" ? "Reolink (Réglages → PTZ → Préréglages)" : "Imou (Paramètres → Point de collection)"} : elles apparaîtront ici.</div>'}</div>` : ""}
+    ${c.ptz && !masked ? `<div class="dk-sec"><h3>Positions</h3>${presets.length ? `<div class="pills">${presets.map((o) => `<button data-preset="${esc(o)}">${ICON.pin}${esc(o)}</button>`).join("")}</div>` : `<div class="dk-hint">Aucune position enregistrée. Créez-en dans l'appli ${c.brand === "reolink" ? "Reolink (Réglages → PTZ → Préréglages)" : "de la caméra"} : elles apparaîtront ici.</div>`}</div>` : ""}
     ${!guest && quick.length ? `<div class="dk-sec"><h3>Contrôles</h3><div class="qgrid">${quick.map((x) => `<button class="qt ${x.on ? "on" : ""} ${x.kind === "siren" ? "danger" : ""}" data-qt="${esc(x.ent)}" data-kind="${x.kind || ""}">${QI[x.icon] || QI.motion}<b>${esc(x.label)}</b><small>${x.kind === "privacy" ? (x.on ? "Activée" : "Désactivée") : x.on ? "Activé" : "Désactivé"}</small></button>`).join("")}</div></div>` : ""}
     ${!guest && nvS && !masked ? `<div class="dk-sec"><h3>Vision nocturne</h3><div class="seg nv">${(nvS.attributes.options || []).map((o) => `<button data-nv="${esc(o)}" class="${o === nvS.state ? "on" : ""}">${esc(NV[String(o).toLowerCase()] || o)}</button>`).join("")}</div></div>` : ""}
     <div class="dk-sec"><h3>Actions</h3><div class="actions">
@@ -1136,7 +1136,7 @@ function renderSettings() {
     const A = S.autos || { ha: [] }; const au = s.automations || { detection: true, night_reset: false };
     const dups = (roles) => (A.ha || []).filter((x) => roles.includes(x.role));
     const dupHtml = (roles, active) => { const xs = dups(roles); if (!S.autos) return '<div class="muted autoline">Recherche des automatisations Home Assistant…</div>';
-      if (!xs.length) return '<div class="muted autoline">Aucune automatisation Home Assistant équivalente.</div>';
+      if (!xs.length) return `<div class="muted autoline">${active ? "✓ SENTINEL s'en charge : aucune automatisation à créer dans Home Assistant." : "Activez « Assurée par SENTINEL » : rien à créer dans Home Assistant."}</div>`;
       const on = xs.filter((x) => x.on && x.role !== "clips");
       return `<div class="hadups"><div class="hadh"><b>Dans Home Assistant</b>${active && on.length ? `<button type="button" class="btn danger" data-hapause="${roles.join(",")}">${on.length > 1 ? `Mettre en pause les ${on.length} en double` : "Mettre en pause le doublon"}</button>` : ""}</div>
         ${active && on.length ? `<div class="assist warn"><div><b>Doublon</b><span>SENTINEL et Home Assistant feraient la même chose : mettez en pause la version Home Assistant.</span></div></div>` : ""}
@@ -1151,6 +1151,7 @@ function renderSettings() {
       <div class="autocard">${step("🌅", "Fin du mode nuit au lever du soleil", "Remet l'interrupteur « mode nuit caméra » à off quand le soleil se lève.")}
         <div class="opts">${toggle("Assurée par SENTINEL", "Au lever du soleil, le mode nuit caméra se désactive.", "automations.night_reset", au.night_reset)}</div>
         <div class="form" style="margin-top:12px">${single("Interrupteur « mode nuit caméra »", "privacy.night_entity", pv.night_entity, P.guest, "Allumé = caméras actives la nuit, même si vous êtes là.")}</div>
+        ${!pv.night_entity ? `<div class="assist" style="margin-top:12px"><div><b>Pas encore d'interrupteur ?</b><span>SENTINEL peut le créer dans Home Assistant (une entrée « Mode nuit caméra »), à placer ensuite sur votre tableau de bord ou dans une automatisation.</span></div><button type="button" class="btn primary" data-mknight>Créer l'interrupteur</button></div>` : ""}
         ${dupHtml(["night_reset"], au.night_reset)}</div>
       <div class="autocard">${step("🙈", "Vie privée", "Masque les caméras quand vous êtes là ; les réactive en absence, la nuit quand tout le monde dort, ou en mode nuit caméra.")}
         <div class="opts">${toggle("Assurée par SENTINEL", "Vie privée automatique des caméras choisies.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "Tout le monde est là, téléphones en charge, soleil couché, TV éteinte : les caméras surveillent.", "privacy.night_watch", pv.night_watch)}</div>
@@ -1243,6 +1244,18 @@ $("#settingsBody").addEventListener("submit", async (e) => {
   } catch (er) { toast(er.message); }
 });
 $("#settingsBody").addEventListener("click", async (e) => {
+  const mk = e.target.closest("[data-mknight]");
+  if (mk) {
+    const h = haHass(); if (!h) return toast("Ouvrez SENTINEL depuis Home Assistant pour créer l'interrupteur");
+    mk.disabled = true;
+    try {
+      const r = await h.callWS({ type: "input_boolean/create", name: "Mode nuit caméra", icon: "mdi:weather-night" });
+      const ent = "input_boolean." + (r.id || "mode_nuit_camera");
+      const saved = await api("api/settings", { method: "PUT", body: JSON.stringify({ privacy: { night_entity: ent }, automations: { night_reset: true } }) });
+      S.settings = saved.settings; SETUP.pickers = await api("api/setup/pickers").catch(() => SETUP.pickers); toast("Interrupteur « Mode nuit caméra » créé et associé"); renderSettings();
+    } catch (er) { toast(er.message || "Création impossible (compte administrateur requis)"); mk.disabled = false; }
+    return;
+  }
   const sg = e.target.closest("[data-stabgo]"); if (sg) { S.stab = sg.dataset.stabgo; $$("#settingsTabs button").forEach((x) => x.classList.toggle("on", x.dataset.stab === S.stab)); return renderSettings(); }
   const hp = e.target.closest("[data-hapause]"); const ht = e.target.closest("[data-hatoggle]");
   if (hp || ht) {

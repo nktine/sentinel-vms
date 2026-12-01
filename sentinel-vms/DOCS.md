@@ -30,7 +30,7 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 
 ## Carte pour le tableau de bord
 
-1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=0.9.0` (Module JavaScript).
+1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=0.9.1` (Module JavaScript).
 2. **Modifier le tableau de bord → Ajouter une carte → SENTINEL VMS** : choisissez **Carte** (direct, détections, raccourcis) ou **Application complète**.
 
 ## Coffre-fort
