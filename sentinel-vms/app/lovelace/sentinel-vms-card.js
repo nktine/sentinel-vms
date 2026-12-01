@@ -1,6 +1,8 @@
 /* SENTINEL VMS – carte Lovelace premium (0.4.0)
  *
  *   type: custom:sentinel-vms-card
+ *   mode: app                 # app (défaut) : l'application complète avec son menu ; compact : carte résumée
+ *   height: 100vh             # mode app : hauteur (défaut : toute la hauteur disponible)
  *   title: Caméras            # facultatif
  *   addon: sentinel_vms       # fin du slug de l'application (par défaut sentinel_vms)
  *   cameras: [rex3d, cruiser2]# facultatif : caméras affichées et ordre
@@ -11,7 +13,7 @@
  * La carte parle à SENTINEL par l'Ingress Home Assistant : il faut un compte administrateur.
  */
 (() => {
-  const VERSION = "0.4.2";
+  const VERSION = "0.5.0";
   const HLS_SRC = "https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js";
   const PALETTE = ["#5ff0ff", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa"];
   const CAT = { personne: "Personne", animal: "Animal", vehicule: "Véhicule", livraison: "Livraison", mouvement: "Mouvement", capture: "Capture", manuel: "Manuel", autre: "Autre" };
@@ -98,7 +100,7 @@
   class SentinelVmsCard extends HTMLElement {
     static getStubConfig() { return { title: "Caméras", quality: "sd", show_events: true, show_shortcuts: true }; }
     setConfig(config) {
-      this._config = { addon: "sentinel_vms", quality: "sd", show_events: true, show_shortcuts: true, ...config };
+      this._config = { addon: "sentinel_vms", mode: "app", quality: "sd", show_events: true, show_shortcuts: true, ...config };
       this._tiles = new Map();
       if (!this.shadowRoot) { this.attachShadow({ mode: "open" }); }
       this._render();
@@ -112,6 +114,15 @@
 
     _render() {
       const c = this._config;
+      if (c.mode === "app") {
+        this.shadowRoot.innerHTML = `<style>${CSS}
+          .app{position:relative;height:${esc(c.height || "calc(100vh - var(--header-height, 56px) - 16px)")};min-height:520px;border-radius:24px;overflow:hidden;background:#070d18;border:1px solid var(--line)}
+          .app iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#070d18}
+          .app .msg{position:absolute;inset:0;display:grid;place-items:center}</style>
+          <ha-card class="app"><div class="msg" id="sub">Ouverture de SENTINEL…</div><div class="grid" id="grid" hidden></div></ha-card>`;
+        this._built = false;
+        return;
+      }
       this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card>
         <div class="hd"><div class="logo">S</div><div class="ttl"><b>${esc(c.title || "SENTINEL")}</b><small id="sub">Connexion…</small></div><span class="live"><i></i>LIVE</span>
         <button class="ib" id="tv" title="Afficher l'enregistreur sur la TV" hidden>${I.tv}</button><button class="ib" id="open" title="Ouvrir SENTINEL">${I.open}</button></div>
@@ -144,7 +155,7 @@
         this._loop();
       } catch (e) {
         const admin = this._hass.user && this._hass.user.is_admin;
-        this.shadowRoot.getElementById("sub").textContent = "Indisponible";
+        this.shadowRoot.getElementById("sub").textContent = this._config.mode === "app" ? (admin ? e.message || "Connexion impossible" : "Cette vue nécessite un compte administrateur.") : "Indisponible";
         this.shadowRoot.getElementById("grid").innerHTML = `<div class="msg">${esc(admin ? e.message || "Connexion impossible" : "Cette carte nécessite un compte administrateur.")}</div>`;
         clearTimeout(this._retry); this._retry = setTimeout(() => this._connect(), 30000);
       }
@@ -165,10 +176,20 @@
     _openApp() { if (!this._slug) return; history.pushState(null, "", `/hassio/ingress/${this._slug}`); window.dispatchEvent(new CustomEvent("location-changed")); }
 
     async _loop() {
+      if (this._config.mode === "app") return this._mountApp();
       clearTimeout(this._timer);
       if (!this._visible) return;
       if (!document.hidden) await this._refresh();
       this._timer = setTimeout(() => this._loop(), 3000);
+    }
+    _mountApp() {
+      const card = this.shadowRoot.querySelector("ha-card"); if (!card || card.querySelector("iframe")) return;
+      const f = document.createElement("iframe");
+      f.src = this._base + "#" + (this._config.view || "live");
+      f.allow = "fullscreen; autoplay";
+      f.setAttribute("allowfullscreen", "");
+      card.appendChild(f);
+      const m = card.querySelector(".msg"); if (m) f.onload = () => m.remove();
     }
     async _refresh() {
       try { this._d = await this._api("api/dashboard"); } catch (e) { this.shadowRoot.getElementById("sub").textContent = e.message; return; }

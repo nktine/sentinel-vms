@@ -1,5 +1,15 @@
 # Journal des modifications
 
+## 0.5.0 — NVR professionnel
+- Direct quasi instantané : quand SENTINEL est ouvert dans Home Assistant, la vidéo passe par go2rtc (WebRTC, MSE pour le H.265), comme la vue vidéo FariCasa. Repli HLS automatique.
+- Dock de contrôle toujours visible pour la caméra sélectionnée : joystick PTZ (maintien = déplacement continu), mode Viser, zoom, positions, contrôles rapides (confidentialité, lumière, détection personne / mouvement, suivi auto, sirène), vision nocturne, actions et réglages supplémentaires.
+- Commandes envoyées directement par Home Assistant (réaction immédiate), états rafraîchis chaque seconde.
+- Mosaïque / caméra seule (double-clic), sélection de caméra, raccourcis clavier conservés.
+- Relecture depuis la carte SD de la caméra ou l'enregistreur Imou (lecture RTSP Dahua à partir de l'instant choisi), en plus des archives SENTINEL.
+- Enregistrement, clips et analyses via le relais go2rtc quand il répond : une seule connexion à chaque caméra.
+- Réglages : flux go2rtc par caméra (détectés depuis go2rtc.yaml), voie NVR, identifiants de l'enregistreur, relais go2rtc ; « Tout configurer » remplit aussi les flux.
+- Carte Lovelace en mode application par défaut : la vue du tableau de bord affiche SENTINEL complet avec son menu.
+
 ## 0.4.2
 - Relecture réparée : les archives passent par un point d'accès qui gère les plages d'octets et le segment en cours d'écriture ; les segments vides sont ignorés puis supprimés.
 - Fuseau horaire de l'hôte appliqué (noms des archives, jours, frise de relecture).

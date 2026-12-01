@@ -23,7 +23,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.4.2"
+VERSION = "0.5.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -147,6 +147,9 @@ class CameraUpdate(BaseModel):
     preload_sd: bool = False
     color: str = Field(default="", max_length=20)
     decor: str = Field(default="", max_length=400)
+    go2rtc_hd: str = Field(default="", max_length=80, pattern=r"^[A-Za-z0-9_.-]*$")
+    go2rtc_sd: str = Field(default="", max_length=80, pattern=r"^[A-Za-z0-9_.-]*$")
+    nvr_channel: int = Field(default=0, ge=0, le=64)
     ha: HAMap = HAMap()
 
     @field_validator("port")
@@ -258,6 +261,18 @@ class PrivacyCfg(BaseModel):
         return [_entity_or_empty(x) for x in xs if x]
 
 
+class Go2rtcCfg(BaseModel):
+    rtsp_base: str = Field(default="rtsp://homeassistant:8554/", max_length=200, pattern=r"^(rtsp://[A-Za-z0-9.:_/-]+)?$")
+    restream: bool = True
+
+
+class NvrCfg(BaseModel):
+    ip: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9.-]*$")
+    port: int = Field(default=554, ge=1, le=65535)
+    username: str = Field(default="admin", max_length=100)
+    password: str = Field(default="", max_length=200)
+
+
 class SettingsModel(BaseModel):
     retention_days: int = Field(default=7, ge=1, le=90)
     incident_retention_days: int = Field(default=30, ge=1, le=365)
@@ -271,6 +286,8 @@ class SettingsModel(BaseModel):
     tv: TVCfg = TVCfg()
     shortcuts: list[str] = Field(default_factory=list, max_length=24)
     privacy: PrivacyCfg = PrivacyCfg()
+    go2rtc: Go2rtcCfg = Go2rtcCfg()
+    nvr: NvrCfg = NvrCfg()
 
     @field_validator("shortcuts")
     @classmethod
@@ -339,6 +356,8 @@ def public_camera(c):
         "live": {q: engine.running(f"live:{c['id']}:{q}") for q in ("hd", "sd")},
         "recording": engine.running("record:" + c["id"]),
         "ptz": all(c["ha_map"]["ptz"].values()),
+        "go2rtc": {"hd": c.get("go2rtc_hd") or "", "sd": c.get("go2rtc_sd") or ""},
+        "nvr_channel": int(c.get("nvr_channel") or 0),
     })
     return out
 
@@ -461,12 +480,13 @@ async def update_camera(camera_id: str, update: CameraUpdate):
     item["ha"] = json.dumps(item["ha"])
     for k in ("enabled", "auto_record", "preload_sd"):
         item[k] = int(item[k])
+    restream_changed = (old.get("go2rtc_hd") or "") != item["go2rtc_hd"]
     stream_changed = any(str(old.get(k)) != str(item[k]) for k in ("ip", "port", "username", "password", "rtsp_path", "sub_path"))
     if stream_changed:
         item["codec"] = ""
         item["sub_codec"] = ""
     store.update_camera(camera_id, item)
-    if stream_changed or not item["enabled"]:
+    if stream_changed or restream_changed or not item["enabled"]:
         await engine.stop_live(camera_id)
         await engine.stop_process("record:" + camera_id)
     store.event("camera_updated", f"Configuration mise à jour : {item['name']}", camera_id)
@@ -820,6 +840,44 @@ def replay_file(camera_id: str, filename: str, request: Request):
     return StreamingResponse(chunks(), status_code=206 if m else 200, media_type="video/mp4", headers=headers)
 
 
+class RemotePlayback(BaseModel):
+    camera_id: str
+    at: str
+    source: Literal["camera", "nvr"] = "camera"
+
+
+@app.post("/api/replay/remote")
+async def replay_remote(req: RemotePlayback):
+    """Relecture depuis la carte SD de la caméra ou l'enregistreur Imou, à partir d'un instant."""
+    owner_only()
+    c = cam_or_404(req.camera_id)
+    try:
+        at = datetime.fromisoformat(req.at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "Horodatage invalide")
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=engine.local_tz())
+    if req.source == "camera" and not store.configured(c):
+        raise HTTPException(400, "Caméra non configurée.")
+    try:
+        url = await engine.start_playback(c, req.source, at)
+    except RuntimeError as exc:
+        raise HTTPException(404, str(exc))
+    return {"ok": True, "url": url, "start": at.isoformat()}
+
+
+@app.post("/api/replay/remote/keepalive")
+def replay_remote_keepalive(camera_id: str):
+    engine.touch_live(camera_id, "pb")
+    return {"ok": True}
+
+
+@app.post("/api/replay/remote/stop")
+async def replay_remote_stop(camera_id: str):
+    await engine.stop_process(f"pb:{camera_id}")
+    return {"ok": True}
+
+
 @app.get("/api/replay/locate")
 def replay_locate(camera_id: str, at: str):
     owner_only()
@@ -864,15 +922,24 @@ def delete_recording(camera_id: str, filename: str):
 
 
 # ---------------------------------------------------------------- réglages et Home Assistant
+def public_settings(cfg):
+    cfg = json.loads(json.dumps(cfg))
+    cfg["nvr"]["password_configured"] = bool(cfg["nvr"].get("password"))
+    cfg["nvr"]["password"] = ""
+    return cfg
+
+
 @app.get("/api/settings")
 def get_settings():
-    return store.settings()
+    return public_settings(store.settings())
 
 
 @app.put("/api/settings")
 def put_settings(data: dict):
     owner_only()
     cfg = store.settings()
+    if isinstance(data.get("nvr"), dict) and not data["nvr"].get("password"):
+        data["nvr"].pop("password", None)  # champ vide = conserver le mot de passe enregistré
     merged = store._merge(cfg, data)
     try:
         valid = SettingsModel(**merged).model_dump()
@@ -880,7 +947,7 @@ def put_settings(data: dict):
         raise HTTPException(422, str(exc)[:400])
     saved = store.save_settings(valid)
     store.event("settings_updated", "Réglages mis à jour")
-    return {"ok": True, "settings": saved}
+    return {"ok": True, "settings": public_settings(saved)}
 
 
 @app.get("/api/ha/discover")
@@ -925,6 +992,43 @@ async def setup_devices():
 
 def _names(entities):
     return [{"entity_id": e, "name": ha.friendly(e), "state": ha.value(e)} for e in entities]
+
+
+def go2rtc_streams():
+    """Noms des flux déclarés dans /config/go2rtc.yaml (intégration WebRTC / go2rtc)."""
+    path = Path(os.getenv("SENTINEL_HA_CONFIG", "/homeassistant")) / "go2rtc.yaml"
+    names, inside = [], False
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return names
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            inside = line.split(":", 1)[0].strip() == "streams"
+            continue
+        if inside:
+            m = re.match(r"^  ([A-Za-z0-9_.-]+):", line)
+            if m:
+                names.append(m.group(1))
+    return names
+
+
+@app.get("/api/setup/go2rtc")
+def setup_go2rtc():
+    """Flux go2rtc disponibles et proposition pour chaque caméra (HD / SD)."""
+    owner_only()
+    names = go2rtc_streams()
+    out = {}
+    for c in store.cameras():
+        words = _words(c["name"]) | _words(c["location"]) | _words(c["ha_map"].get("prefix"))
+        words |= {w[:4] for w in words if len(w) >= 4}
+        cand = [n for n in names if any(w in n.lower() or n.lower().startswith(w[:4]) for w in words)]
+        hd = next((n for n in cand if re.search(r"(_hd|_main|4k)$", n)), next((n for n in cand if not n.endswith("_sd")), ""))
+        sd = next((n for n in cand if n.endswith("_sd") or n.endswith("_sub")), "")
+        out[c["id"]] = {"hd": hd, "sd": sd}
+    return {"streams": names, "cameras": out}
 
 
 @app.get("/api/setup/pickers")

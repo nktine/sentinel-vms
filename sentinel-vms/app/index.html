@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=0.4.2">
+<link rel="stylesheet" href="assets/style.css?v=0.5.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -30,6 +30,7 @@
         <div class="seg" id="qualitySeg" role="group" aria-label="Qualité">
           <button data-quality="auto" class="on">Auto</button><button data-quality="hd">HD</button><button data-quality="sd">SD</button>
         </div>
+        <div class="seg" id="layoutSeg" role="group" aria-label="Affichage"><button data-layout="grid" title="Toutes les caméras">▦ Mosaïque</button><button data-layout="solo" title="Caméra sélectionnée seule (double-clic)">▢ Seule</button></div>
         <div class="seg" id="camFilter" role="group" aria-label="Caméras"></div>
         <button class="icon-btn owner" id="tvBtn" title="Afficher l'enregistreur sur la TV"><svg viewBox="0 0 24 24"><path d="M3 5h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v9h16V7z"/></svg></button>
         <time id="clock">--:--</time>
@@ -38,14 +39,19 @@
 
     <section id="view-live" class="view">
       <div class="assist owner hidden" id="setupHint"><div><b>Terminez la configuration</b><span id="setupHintText"></span></div><button class="btn primary" data-goto-settings>Configurer</button></div>
-      <div class="mosaic" id="mosaic"></div>
-      <div class="block owner" id="recentBlock">
-        <div class="block-head"><h2>Dernières détections</h2><button class="ghost" data-view="events">Tout voir <span>›</span></button></div>
-        <div class="strip" id="recentStrip"></div>
-      </div>
-      <div class="block owner" id="shortcutBlock">
-        <div class="block-head"><h2>Raccourcis</h2></div>
-        <div class="shortcuts" id="shortcuts"></div>
+      <div class="nvr">
+        <div class="nvr-main">
+          <div class="mosaic" id="mosaic"></div>
+          <div class="block owner" id="recentBlock">
+            <div class="block-head"><h2>Dernières détections</h2><button class="ghost" data-view="events">Tout voir <span>›</span></button></div>
+            <div class="strip" id="recentStrip"></div>
+          </div>
+          <div class="block owner" id="shortcutBlock">
+            <div class="block-head"><h2>Raccourcis</h2></div>
+            <div class="shortcuts" id="shortcuts"></div>
+          </div>
+        </div>
+        <aside class="dock" id="dock"></aside>
       </div>
     </section>
 
@@ -64,6 +70,7 @@
     <section id="view-replay" class="view hidden">
       <div class="filters">
         <select id="rCam"></select>
+        <div class="seg" id="rSrc" role="group" aria-label="Source"></div>
         <button class="icon-btn" id="rPrev" title="Jour précédent">‹</button><input type="date" id="rDay"><button class="icon-btn" id="rNext" title="Jour suivant">›</button>
         <span class="spacer"></span><span class="muted" id="rInfo"></span>
       </div>
@@ -90,7 +97,7 @@
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=0.4.2"></script>
+<script src="assets/app.js?v=0.5.0"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

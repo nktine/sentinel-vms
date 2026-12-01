@@ -58,6 +58,10 @@ DEFAULT_SETTINGS = {
     "notify": {"services": [], "mode": "absence_night_alert"},  # always | absence_night_alert | off
     "tv": {"media_player": "", "remote": "", "command": "TV_INPUT_HDMI_3", "source_match": "HDMI 3"},
     "shortcuts": [],
+    # go2rtc de Home Assistant : direct instantané (WebRTC) et une seule connexion à chaque caméra
+    "go2rtc": {"rtsp_base": "rtsp://homeassistant:8554/", "restream": True},
+    # Enregistreur Imou (NVR) pour la relecture de ses enregistrements
+    "nvr": {"ip": "", "port": 554, "username": "admin", "password": ""},
     "privacy": {
         "auto": False,
         "cameras": [],
@@ -114,6 +118,9 @@ def init():
             ("preload_sd", "INTEGER DEFAULT 0"),
             ("privacy_local", "INTEGER DEFAULT 0"),
             ("sort", "INTEGER DEFAULT 0"),
+            ("go2rtc_hd", "TEXT DEFAULT ''"),
+            ("go2rtc_sd", "TEXT DEFAULT ''"),
+            ("nvr_channel", "INTEGER DEFAULT 0"),
         ):
             if name not in cols:
                 con.execute(f"ALTER TABLE cameras ADD COLUMN {name} {ddl}")
@@ -227,7 +234,8 @@ def configured(c):
 
 def update_camera(camera_id, fields):
     allowed = {"name", "location", "ip", "port", "username", "password", "rtsp_path", "sub_path", "enabled",
-               "auto_record", "ha", "color", "decor", "preload_sd", "codec", "sub_codec", "privacy_local", "sort"}
+               "auto_record", "ha", "color", "decor", "preload_sd", "codec", "sub_codec", "privacy_local", "sort",
+               "go2rtc_hd", "go2rtc_sd", "nvr_channel"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return

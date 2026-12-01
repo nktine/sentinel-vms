@@ -290,3 +290,49 @@ details.adv[open]{padding-bottom:14px}
 .switch-ui:after{content:'';position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.2s}
 .opt input:checked+.switch-ui{background:var(--grad)}.opt input:checked+.switch-ui:after{left:21px}
 #setupHint{margin-bottom:18px}
+
+/* NVR pro : mosaïque + dock de contrôle */
+.nvr{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px;align-items:start}
+.nvr-main{min-width:0}
+.nvr-main .block:first-of-type{margin-top:22px}
+.mosaic{grid-template-columns:repeat(auto-fit,minmax(360px,1fr))}
+.tile{cursor:pointer}
+.tile.sel{box-shadow:var(--shadow),0 0 0 2px var(--accent)}
+.tile.sel.motion{box-shadow:var(--shadow),0 0 0 2px var(--c,var(--accent)),0 0 36px color-mix(in srgb,var(--c,var(--accent)) 60%,transparent)}
+.tile .vid>*{display:block;width:100%;height:100%}
+.tile webrtc-camera{position:absolute;inset:0}
+.chip.zl{color:var(--accent);font-weight:700}
+.dock{position:sticky;top:16px;border-radius:var(--radius);background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(14px);padding:16px;display:flex;flex-direction:column;gap:16px;max-height:calc(100vh - 110px);overflow:auto}
+.dk-head{display:flex;align-items:center;gap:10px}
+.dk-head>i{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}
+.dk-head div{flex:1;min-width:0;display:flex;flex-direction:column}.dk-head b{font:700 16px Manrope,system-ui,sans-serif}.dk-head small{color:var(--muted);font-size:12px}
+.btn.wide{width:100%;height:44px}
+.dk-sec h3{margin-bottom:10px}
+.dk-hint{color:var(--faint);font-size:12px;line-height:1.45;margin-top:8px}
+.joywrap{display:flex;align-items:center;justify-content:center;gap:18px}
+.joy{position:relative;width:168px;height:168px;border-radius:50%;background:radial-gradient(circle at 50% 40%,rgba(95,240,255,.1),rgba(255,255,255,.03) 70%);border:1px solid var(--line2);box-shadow:inset 0 0 30px rgba(0,0,0,.4)}
+.joy button{position:absolute;width:52px;height:52px;border-radius:50%;border:0;background:transparent;color:var(--text);display:grid;place-items:center;cursor:pointer;transition:.15s;touch-action:none}
+.joy button:hover,.joy button.press{background:rgba(95,240,255,.16);color:var(--accent)}
+.joy button.press{transform:scale(.92)}
+.j-up{left:58px;top:4px}.j-down{left:58px;bottom:4px;transform:rotate(180deg)}.j-left{left:4px;top:58px;transform:rotate(-90deg)}.j-right{right:4px;top:58px;transform:rotate(90deg)}
+.j-down.press{transform:rotate(180deg) scale(.92)}.j-left.press{transform:rotate(-90deg) scale(.92)}.j-right.press{transform:rotate(90deg) scale(.92)}
+.joy .j-mid{left:50px;top:50px;width:68px;height:68px;background:rgba(255,255,255,.06);border:1px solid var(--line2)}
+.joy .j-mid.on{background:var(--grad);color:#04111c}
+.zcol{display:flex;flex-direction:column;gap:8px}
+.zcol button{width:44px;height:44px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);display:grid;place-items:center;cursor:pointer;font:700 12px Manrope,system-ui,sans-serif}
+.zcol button:hover{background:rgba(95,240,255,.12)}
+.dk-sec .pills button{display:inline-flex;align-items:center;gap:6px}
+.dk-sec .pills svg{width:14px;height:14px}
+.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.qt{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px;border-radius:16px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);cursor:pointer;text-align:left;transition:.18s}
+.qt svg{width:22px;height:22px;margin-bottom:4px;color:var(--muted)}
+.qt b{font-size:13px}.qt small{font-size:11.5px;color:var(--muted)}
+.qt:hover{border-color:rgba(95,240,255,.35)}
+.qt.on{background:linear-gradient(140deg,rgba(95,240,255,.2),rgba(61,123,255,.18));border-color:rgba(95,240,255,.5)}
+.qt.on svg{color:var(--accent)}
+.qt.danger.on,.qt.armed{background:rgba(255,84,112,.2);border-color:var(--bad)}.qt.danger.on svg,.qt.armed svg{color:var(--bad)}
+.seg.nv{width:100%}.seg.nv button{flex:1;justify-content:center;padding:8px 4px}
+.dk-more summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:12.5px;padding:4px 0}
+.dock .actions{grid-template-columns:1fr 1fr}
+@media (max-width:1100px){.nvr{grid-template-columns:1fr}.dock{position:static;max-height:none}}
+.tl-seg.remote{background:repeating-linear-gradient(135deg,rgba(95,240,255,.14) 0 6px,rgba(95,240,255,.05) 6px 12px)}
