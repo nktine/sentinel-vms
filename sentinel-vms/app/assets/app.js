@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.6.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.8.0 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -62,7 +62,7 @@ function armed(btn, label, fn, ms = 3500) {
 const inField = (e) => { const a = e.composedPath()[0]; return a && (a.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(a.tagName)); };
 
 // ---------------------------------------------------------------- navigation
-const TITLES = { live: "Direct", events: "Événements", replay: "Relecture", maintenance: "Maintenance", settings: "Réglages" };
+const TITLES = { live: "Direct", events: "Événements", replay: "Relecture", vault: "Coffre-fort", maintenance: "Maintenance", settings: "Réglages" };
 function go(view) {
   if (S.guest && view !== "live") view = "live";
   S.view = view;
@@ -78,6 +78,7 @@ function go(view) {
   if (view === "events") loadEvents();
   if (view === "replay") openReplay();
   if (view === "maintenance") loadMaintenance();
+  if (view === "vault") loadVault();
   if (view === "settings") loadSettings();
   history.replaceState(null, "", "#" + view);
 }
@@ -183,6 +184,7 @@ function buildTile(c) {
     <div class="cross hidden"></div>
     <div class="ov tl"><span class="chip"><span class="ld"></span><b class="nm"></b></span><span class="chip q"></span><span class="chip zl hidden"></span></div>
     <div class="ov tr"><span class="chip mot"><i></i><span></span></span></div>
+    <div class="ov bl dets"></div>
     <div class="state hidden"></div>`;
   const t = { el, cam: c.id, video: $("video", el), hls: null, rtc: null, q: null, z: { s: 1, x: 0, y: 0 }, aim: false, ka: null, starting: false };
   el.addEventListener("click", (e) => onTileClick(e, t));
@@ -200,6 +202,9 @@ function syncTile(t, c) {
   const ms = haState(c.ha?.motion); const m = ms ? { on: ms.state === "on", last_changed: ms.last_changed } : c.motion; const mot = $(".mot", el);
   if (m) { mot.classList.toggle("on", m.on); $("span", mot).textContent = m.on ? "Mouvement" : ago(m.last_changed); }
   el.classList.toggle("motion", !!(m && m.on));
+  const dets = (c.detections || []).map((x) => { const s = haState(x.entity_id); return s ? { ...x, on: s.state === "on", last_changed: s.last_changed } : x; });
+  const dhtml = dets.filter((x) => x.on || Date.now() - new Date(x.last_changed) < 120000).map((x) => `<span class="chip det ${x.on ? "on" : ""} k-${esc(x.kind)}" title="${esc(x.label)} ${x.on ? "en cours" : ago(x.last_changed)}"><i></i>${esc(x.label)}${x.on ? "" : ` <small>${esc(ago(x.last_changed))}</small>`}</span>`).join("");
+  const dbox = $(".dets", el); if (dbox && dbox.dataset.h !== dhtml) { dbox.dataset.h = dhtml; dbox.innerHTML = dhtml; }
   const st = $(".state", el);
   const masked = isMasked(c);
   let msg = "";
@@ -207,6 +212,7 @@ function syncTile(t, c) {
   else if (masked) msg = `${ICON.eyeoff}<b>Confidentialité activée</b><span>La caméra est tournée : ni image, ni analyse.</span><button class="btn primary owner" data-act="reveal">${ICON.eye} Afficher l'image</button>`;
   $$(".q", el).forEach((x) => x.classList.toggle("hidden", !!msg));
   mot.classList.toggle("hidden", !m || !!msg);
+  if (dbox) dbox.classList.toggle("hidden", !!msg);
   if (msg) { if (st.dataset.msg !== msg) { st.innerHTML = msg; st.dataset.msg = msg; } st.dataset.kind = "block"; st.classList.remove("hidden"); if (t.q) stopStream(t); return; }
   if (st.dataset.kind === "block") { st.classList.add("hidden"); st.dataset.msg = ""; st.dataset.kind = ""; t.q = null; }
   const q = wantedQuality(t.single);
@@ -590,6 +596,7 @@ function renderLb() {
         <button class="btn" data-lb="replay">${ICON.replay} Relecture à cet instant</button>
         ${clip ? `<a class="btn" href="${esc(clip.url)}" download>⬇ Télécharger le clip</a>` : ""}
         ${img ? `<a class="btn" href="${esc(img.url)}" target="_blank" rel="noopener">Image HD ↗</a>` : ""}
+        <button class="btn" data-lb="vault">🔒 Mettre au coffre-fort</button>
         <button class="btn danger" data-lb="delete">${ICON.trash} Supprimer</button>
       </div>
       <small class="muted">← → pour naviguer · Échap pour fermer</small>
@@ -604,6 +611,7 @@ $("#lightbox").addEventListener("click", async (e) => {
   if (a === "prev" || a === "next") { S.lb += a === "next" ? 1 : -1; S.lbImg = 0; return renderLb(); }
   if (a === "image" || a === "clip") { S.lbMode = a; return renderLb(); }
   if (a === "analyze") { b.disabled = true; b.textContent = "Analyse…"; try { S.events[S.lb] = await post(`api/incidents/${i.id}/analyze`); toast("Analyse terminée"); } catch (er) { toast(er.message); } return renderLb(); }
+  if (a === "vault") { b.disabled = true; try { await vaultApi(`api/vault/incident/${i.id}`, { method: "POST" }); toast("Détection mise au coffre-fort"); } catch (er) { toast(er.message); } b.disabled = false; return; }
   if (a === "replay") { closeLb(); return replayAt(i.camera_id, new Date(new Date(i.started_at).getTime() - 5000)); }
   if (a === "delete") return armed(b, `${ICON.trash} Touchez encore pour supprimer`, async () => {
     try { await api(`api/incidents/${i.id}?confirm=true`, { method: "DELETE" }); toast("Événement supprimé"); S.events.splice(S.lb, 1); if (S.lb >= S.events.length) S.lb = S.events.length - 1; S.events.length ? renderLb() : closeLb(); if (S.view === "events") loadEvents(); refresh(); } catch (er) { toast(er.message); }
@@ -635,6 +643,9 @@ function replayAt(cam, when) { S.replay.cam = cam; S.replay.day = ymd(when); S.r
 async function loadReplay() {
   if (!R().cam) return;
   try { R().data = await api(`api/replay?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`); } catch (e) { toast(e.message); R().data = { segments: [], incidents: [] }; }
+  R().act = null;
+  const key = R().cam + R().day;
+  api(`api/replay/activity?camera_id=${encodeURIComponent(R().cam)}&day=${R().day}`).then((a) => { if (R().cam + R().day === key) { R().act = a.lanes || {}; renderTimeline(); } }).catch(() => {});
   if (R().src === "local" && !R().data.segments.length && !R().userSrc && S.settingsNvr) { R().src = "nvr"; renderSrc(); }
   renderTimeline(); renderEvents();
 }
@@ -656,6 +667,9 @@ function renderTimeline() {
   tr.innerHTML = (remote ? (endPct > 0 ? `<div class="tl-seg remote" style="left:0;width:${endPct}%"></div>` : "") : d.segments.map((s) => bar(s.start, s.end, "")).join("")) +
     d.incidents.filter((i) => { const p = pct(i.start); return p >= 0 && p <= 100; })
       .map((i) => `<div class="tl-mk ${esc(i.level)}" data-at="${esc(i.start)}" title="${hm(new Date(i.start))} · ${esc(CAT[i.category] || i.category)}${i.summary ? " · " + esc(i.summary) : ""}" style="left:${pct(i.start)}%"></div>`).join("");
+  const lanes = R().act || {}; const actBar = (a, b, cls) => { const l = clampPct(pct(a)), r = clampPct(pct(b)); return r > l || (l > 0 && l < 100) ? `<div class="act ${cls}" style="left:${l}%;width:${Math.max(0.35, r - l)}%"></div>` : ""; };
+  $("#tlAct").innerHTML = `<div class="act-row m">${(lanes.mouvement || []).map(([a, b]) => actBar(a, b, "mouvement")).join("")}</div>` +
+    `<div class="act-row d">${Object.entries(lanes).filter(([k]) => k !== "mouvement").flatMap(([k, xs]) => xs.map(([a, b]) => actBar(a, b, k === "personne" ? "personne" : "autre k-" + k))).join("")}</div>`;
   const step = tickStep(v.e - v.s); const first = Math.ceil(v.s / step) * step; const ticks = [];
   for (let t = first; t <= v.e; t += step) ticks.push(t);
   $("#tlHours").innerHTML = ticks.map((t) => `<span style="left:${pct(t)}%">${hm(new Date(t))}</span>`).join("");
@@ -790,6 +804,7 @@ $("#transport").addEventListener("click", (e) => {
   if (a === "prevEvt") jumpEvent(-1); if (a === "nextEvt") jumpEvent(1);
   if (a === "shot") saveFrame();
   if (a === "full") toggleFull($("#rStage"));
+  if (a === "vault") return vaultDialog();
   if (a === "dl") {
     const s = R().data?.segments[R().seg];
     if (R().remote || !s) return toast("Le téléchargement concerne les archives SENTINEL");
@@ -855,6 +870,110 @@ function replayKeys(e) {
   if (e.shiftKey) jumpEvent(k === "ArrowRight" ? 1 : -1); else seekRel(k === "ArrowRight" ? 10 : -10);
   return true;
 }
+
+// ---------------------------------------------------------------- coffre-fort
+const V = { token: sessionStorage.getItem("sentinel.vault") || "", items: [], locked: false };
+const KIND = { extrait: "Extrait", detection: "Détection", image: "Image" };
+const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + " Go" : Math.max(1, Math.round(b / 1e6)) + " Mo";
+const fmtDur = (s) => { s = Math.round(s || 0); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? " " + pad(s % 60) : ""}`; };
+function modal(html, cls = "") {
+  closeModal();
+  const m = document.createElement("div"); m.className = "modal " + cls; m.id = "modal";
+  m.innerHTML = `<div class="mbox">${html}</div>`;
+  m.addEventListener("click", (e) => { if (e.target === m || e.target.closest("[data-mclose]")) closeModal(); });
+  document.body.appendChild(m); return m;
+}
+function closeModal() { const m = $("#modal"); if (m) { $$("video", m).forEach((v) => v.pause()); m.remove(); } }
+async function vaultApi(path, opts = {}) {
+  try { return await api(path, { ...opts, headers: { ...(opts.headers || {}), "X-Vault-Token": V.token } }); }
+  catch (e) {
+    if (/verrouillé/i.test(e.message)) { V.token = ""; sessionStorage.removeItem("sentinel.vault"); if (await askPin()) return vaultApi(path, opts); }
+    throw e;
+  }
+}
+/** Pavé numérique du code : résout true une fois le coffre déverrouillé. */
+function pinPad(box, done) {
+  let code = "";
+  const draw = (err) => {
+    box.innerHTML = `<div class="pinpad"><div class="lockic">🔒</div><b>Coffre-fort verrouillé</b><span class="muted">Saisissez votre code</span>
+      <div class="dots ${err ? "err" : ""}">${[0, 1, 2, 3, 4, 5, 6, 7].slice(0, Math.max(4, code.length)).map((i) => `<i class="${i < code.length ? "on" : ""}"></i>`).join("")}</div>
+      <div class="keys">${["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"].map((k) => `<button type="button" data-k="${k}" class="${k === "OK" ? "ok" : ""}">${k}</button>`).join("")}</div></div>`;
+  };
+  const submit = async () => {
+    if (code.length < 4) return;
+    try { const r = await post("api/vault/unlock", { pin: code }); V.token = r.token; sessionStorage.setItem("sentinel.vault", r.token); done(true); }
+    catch (e) { code = ""; draw(true); toast(e.message); }
+  };
+  box.onclick = (e) => { const k = e.target.closest("[data-k]")?.dataset.k; if (!k) return; if (k === "⌫") code = code.slice(0, -1); else if (k === "OK") return submit(); else if (code.length < 8) code += k; draw(); if (code.length === 8) submit(); };
+  box.onkeydown = null; draw();
+  const kb = (e) => { if (!box.isConnected) return document.removeEventListener("keydown", kb); if (/^\d$/.test(e.key) && code.length < 8) { code += e.key; draw(); } else if (e.key === "Backspace") { code = code.slice(0, -1); draw(); } else if (e.key === "Enter") submit(); else return; e.preventDefault(); e.stopPropagation(); };
+  document.addEventListener("keydown", kb, true);
+}
+function askPin() {
+  return new Promise((res) => { const m = modal('<button class="tb close" data-mclose>✕</button><div class="pinbox"></div>', "small"); let ok = false; pinPad($(".pinbox", m), () => { ok = true; closeModal(); res(true); }); const obs = new MutationObserver(() => { if (!m.isConnected) { obs.disconnect(); if (!ok) res(false); } }); obs.observe(document.body, { childList: true }); });
+}
+async function loadVault() {
+  const body = $("#vaultBody");
+  try { const st = await api("api/vault/status"); V.locked = st.locked; } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  $("#vaultLock").classList.toggle("hidden", !V.locked);
+  if (V.locked && !V.token) { $("#vaultSum").innerHTML = ""; body.innerHTML = '<div class="pinbox inline"></div>'; return pinPad($(".pinbox", body), () => loadVault()); }
+  try { const r = await api("api/vault", { headers: { "X-Vault-Token": V.token } }); V.items = r.items; renderVault(r); }
+  catch (e) { if (/verrouillé/i.test(e.message)) { V.token = ""; sessionStorage.removeItem("sentinel.vault"); return loadVault(); } body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+function renderVault(r) {
+  $("#vaultSum").innerHTML = `<b>${r.count}</b> élément${r.count > 1 ? "s" : ""} protégé${r.count > 1 ? "s" : ""}<span class="muted"> · ${fmtSize(r.bytes)} · jamais effacés automatiquement</span>`;
+  if (!V.items.length) { $("#vaultBody").innerHTML = '<div class="empty"><b>Le coffre-fort est vide</b><br>Dans <b>Relecture</b>, touchez 🔒 pour y copier un passage ; dans une <b>détection</b>, touchez « Mettre au coffre-fort ». Ces vidéos ne sont jamais purgées par la durée de conservation.</div>'; return; }
+  const days = {};
+  V.items.forEach((x) => { const d = new Date(x.started_at); (days[ymd(d)] = days[ymd(d)] || []).push(x); });
+  $("#vaultBody").innerHTML = Object.entries(days).map(([d, xs]) => `<h3 class="vday">${((x) => x[0].toUpperCase() + x.slice(1))(new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" }))}</h3>
+    <div class="vgrid">${xs.map((x) => { const c = camById(x.camera_id) || { name: x.camera_id }; const t = new Date(x.started_at); return `<button class="vcard" data-vid="${x.id}">
+      <div class="vthumb" style="${x.thumb_url ? `background-image:url('${esc(x.thumb_url)}')` : ""}"><span class="badge ${x.kind === "extrait" ? "capture" : "personne"}">${esc(KIND[x.kind] || x.kind)}</span>${x.duration ? `<span class="dur chip">${fmtDur(x.duration)}</span>` : ""}<span class="vplay">${x.is_video ? "▶" : "🖼"}</span></div>
+      <div class="vbody"><b>${esc(x.title || "Sans titre")}</b><small><i style="background:${camColor(c)}"></i>${esc(c.name)} · ${hm(t)}${x.ended_at && x.ended_at !== x.started_at ? " – " + hm(new Date(x.ended_at)) : ""} · ${fmtSize(x.size)}</small></div></button>`; }).join("")}</div>`).join("");
+}
+function openVaultItem(id) {
+  const x = V.items.find((i) => i.id === id); if (!x) return;
+  const c = camById(x.camera_id) || { name: x.camera_id }; const t = new Date(x.started_at);
+  const dl = x.url + (x.url.includes("?") ? "&" : "?") + "download=1";
+  const m = modal(`<button class="tb close" data-mclose>✕</button>
+    <div class="vview"><div class="vmedia">${x.is_video ? `<video src="${esc(x.url)}" controls autoplay playsinline></video>` : `<img src="${esc(x.url)}" alt="">`}</div>
+    <aside><span class="badge ${x.kind === "extrait" ? "capture" : "personne"}" style="align-self:flex-start">${esc(KIND[x.kind] || x.kind)}</span>
+      <div class="meta"><span class="chip" style="--c:${camColor(c)}"><span class="lvl" style="background:var(--c)"></span>${esc(c.name)}</span><span>${t.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })} · ${hms(t)}</span>${x.duration ? `<span>· ${fmtDur(x.duration)}</span>` : ""}</div>
+      <label class="field"><span>Titre</span><input id="vTitle" value="${esc(x.title)}" maxlength="120"></label>
+      <label class="field"><span>Note</span><textarea id="vNote" rows="3" maxlength="1000" placeholder="Contexte, plainte, assurance…">${esc(x.note || "")}</textarea></label>
+      <div class="acts"><button class="btn primary" data-va="save">Enregistrer</button><a class="btn" href="${esc(dl)}" download>⬇ Télécharger</a>${x.is_video && camById(x.camera_id) ? '<button class="btn" data-va="replay">Relecture à cet instant</button>' : ""}<button class="btn danger" data-va="del">${ICON.trash} Supprimer du coffre</button></div>
+    </aside></div>`, "wide");
+  m.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-va]"); if (!b) return;
+    if (b.dataset.va === "save") { try { await vaultApi(`api/vault/${x.id}`, { method: "PATCH", body: JSON.stringify({ title: $("#vTitle").value, note: $("#vNote").value }) }); toast("Enregistré"); closeModal(); loadVault(); } catch (er) { toast(er.message); } }
+    if (b.dataset.va === "replay") { closeModal(); replayAt(x.camera_id, t); }
+    if (b.dataset.va === "del") armed(b, "Touchez encore : suppression définitive", async () => { try { await vaultApi(`api/vault/${x.id}?confirm=true`, { method: "DELETE" }); toast("Supprimé du coffre-fort"); closeModal(); loadVault(); } catch (er) { toast(er.message); } }, 4000);
+  });
+}
+function vaultDialog() {
+  const now = replayNow();
+  const base = now || new Date(`${R().day}T${($("#rTime").value || "12:00:00").padEnd(8, ":00").slice(0, 8)}`);
+  const a = new Date(base.getTime() - 30000), b = new Date(Math.min(Date.now(), base.getTime() + 90000));
+  const c = camById(R().cam) || { name: R().cam };
+  const m = modal(`<button class="tb close" data-mclose>✕</button><form class="vform" id="vaultForm"><h2>🔒 Mettre au coffre-fort</h2>
+    <p class="muted">${esc(c.name)} · ${dayStart().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}. Le passage est copié depuis les archives SENTINEL et ne sera jamais effacé automatiquement.${R().src !== "local" ? "<br><b>La plage doit être couverte par l'enregistrement continu de SENTINEL.</b>" : ""}</p>
+    <div class="vrange"><label class="field"><span>Début</span><input type="time" step="1" name="a" value="${hms(a)}" required></label><span>→</span><label class="field"><span>Fin</span><input type="time" step="1" name="b" value="${hms(b)}" required></label></div>
+    <div class="pills vquick">${[[-30, 90, "−30 s / +1 min 30"], [-60, 240, "−1 / +4 min"], [-300, 300, "± 5 min"], [-900, 900, "± 15 min"]].map(([x, y, l]) => `<button type="button" data-q="${x},${y}">${l}</button>`).join("")}</div>
+    <label class="field"><span>Titre</span><input name="title" maxlength="120" placeholder="${esc(c.name)} · ${hm(base)}"></label>
+    <div class="foot"><button type="button" class="btn" data-mclose>Annuler</button><button class="btn primary">🔒 Copier au coffre-fort</button></div></form>`, "small");
+  const f = $("#vaultForm", m);
+  m.addEventListener("click", (e) => { const q = e.target.closest("[data-q]"); if (!q) return; const [x, y] = q.dataset.q.split(",").map(Number); f.elements.a.value = hms(new Date(base.getTime() + x * 1000)); f.elements.b.value = hms(new Date(Math.min(Date.now(), base.getTime() + y * 1000))); });
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const at = (v) => new Date(`${R().day}T${v.length === 5 ? v + ":00" : v}`);
+    const s0 = at(f.elements.a.value), s1 = at(f.elements.b.value);
+    if (!(s1 > s0)) return toast("La fin doit être après le début");
+    const btn = $("button.primary", f); btn.disabled = true; btn.textContent = "Extraction…";
+    try { await vaultApi("api/vault/extract", { method: "POST", body: JSON.stringify({ camera_id: R().cam, start: s0.toISOString(), end: s1.toISOString(), title: f.elements.title.value }) }); closeModal(); toast("Passage mis au coffre-fort"); }
+    catch (er) { toast(er.message); btn.disabled = false; btn.textContent = "🔒 Copier au coffre-fort"; }
+  });
+}
+$("#vaultBody").addEventListener("click", (e) => { const c = e.target.closest("[data-vid]"); if (c) openVaultItem(+c.dataset.vid); });
+$("#vaultLock").addEventListener("click", () => { V.token = ""; sessionStorage.removeItem("sentinel.vault"); toast("Coffre-fort verrouillé"); loadVault(); });
 
 // ---------------------------------------------------------------- maintenance
 async function loadMaintenance() {
@@ -1027,6 +1146,17 @@ function renderSettings() {
       <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras Imou (connexions limitées).", "go2rtc.restream", s.go2rtc.restream)}</div>
       <div class="form" style="margin-top:12px">${fld("Adresse du relais", "go2rtc.rtsp_base", s.go2rtc.rtsp_base)}</div>`;
   body.innerHTML = banner + `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;
+  if (S.stab === "storage") renderVaultPinForm(body);
+}
+async function renderVaultPinForm(body) {
+  let st = { locked: false, count: 0, bytes: 0 }; try { st = await api("api/vault/status"); } catch { /* */ }
+  const f = document.createElement("form"); f.className = "panel"; f.id = "vaultPinForm"; f.style.marginTop = "16px";
+  f.innerHTML = `${step("🔒", "Code du coffre-fort", `${st.count} élément(s) · ${fmtSize(st.bytes)}. Les vidéos du coffre-fort ne sont jamais purgées. ${st.locked ? "Un code protège actuellement le coffre." : "Aucun code : le coffre s'ouvre directement."}`)}
+    <div class="form">${st.locked ? fld("Code actuel", "current", "", { type: "password", attrs: 'inputmode="numeric" pattern="[0-9]*" autocomplete="off"' }) : ""}
+    ${fld(st.locked ? "Nouveau code (vide = retirer le code)" : "Nouveau code", "pin", "", { type: "password", attrs: 'inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="new-password"', hint: "4 à 8 chiffres" })}
+    ${fld("Confirmer", "pin2", "", { type: "password", attrs: 'inputmode="numeric" pattern="[0-9]*" autocomplete="new-password"' })}</div>
+    <div class="foot"><button class="btn primary">${st.locked ? "Changer le code" : "Protéger par un code"}</button></div>`;
+  body.appendChild(f);
 }
 function setPath(o, path, v) { const k = path.split("."); let x = o; while (k.length > 1) { const p = k.shift(); x[p] = x[p] || {}; x = x[p]; } x[k[0]] = v; }
 const LISTS = new Set(["shortcuts", "ha.switches"]);
@@ -1077,6 +1207,12 @@ $("#settingsBody").addEventListener("submit", async (e) => {
   try {
     if (f.id === "addCam") { const d = formData(f); await post("api/cameras", d); toast("Caméra ajoutée"); await refresh(); return renderSettings(); }
     if (f.dataset.camform) { await saveCamera(f); toast("Caméra enregistrée"); S.controls = {}; await refresh(); return testCamera(f.dataset.camform); }
+    if (f.id === "vaultPinForm") {
+      const pin = f.elements.pin.value; if (pin !== f.elements.pin2.value) return toast("Les deux codes ne correspondent pas");
+      if (pin && !/^\d{4,8}$/.test(pin)) return toast("Le code doit faire 4 à 8 chiffres");
+      await post("api/vault/pin", { current: f.elements.current?.value || "", pin }); V.token = ""; sessionStorage.removeItem("sentinel.vault");
+      toast(pin ? "Code du coffre-fort enregistré" : "Code du coffre-fort retiré"); return renderSettings();
+    }
     if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); refresh(); renderSettings(); }
   } catch (er) { toast(er.message); }
 });
@@ -1132,9 +1268,10 @@ document.addEventListener("click", (e) => {
 $("#tvBtn").addEventListener("click", showTv);
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || inField(e)) return;
+  if ($("#modal")) { if (e.key === "Escape") closeModal(); return; }
   if (S.lb >= 0) { if (e.key === "Escape") closeLb(); if (e.key === "ArrowRight" && S.lb < S.events.length - 1) { S.lb++; S.lbImg = 0; renderLb(); } if (e.key === "ArrowLeft" && S.lb > 0) { S.lb--; S.lbImg = 0; renderLb(); } return; }
   if (S.view === "replay" && replayKeys(e)) return e.preventDefault();
-  const nav = { d: "live", e: "events", r: "replay", m: "maintenance" }[e.key.toLowerCase()];
+  const nav = { d: "live", e: "events", r: "replay", c: "vault", m: "maintenance" }[e.key.toLowerCase()];
   if (nav && !S.guest) { e.preventDefault(); go(nav); return; }
   if (S.view !== "live") return;
   const cams = shownCams(); const id = S.sel || cams[0]?.id; const t = id && S.tiles.get(id); const c = id && camById(id);

@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=0.6.0">
+<link rel="stylesheet" href="assets/style.css?v=0.8.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -17,10 +17,11 @@
       <button class="nav active" data-view="live" title="Direct (D)"><svg viewBox="0 0 24 24"><path d="M4 6h11a2 2 0 0 1 2 2v1.5l3.4-2.3a1 1 0 0 1 1.6.8v8a1 1 0 0 1-1.6.8L17 14.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg><span>Direct</span></button>
       <button class="nav owner" data-view="events" title="Événements (E)"><svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7v4l2 3v1H3v-1l2-3V9a7 7 0 0 1 7-7zm-2 18h4a2 2 0 0 1-4 0z"/></svg><span>Événements</span></button>
       <button class="nav owner" data-view="replay" title="Relecture (R)"><svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-7.7 10h2.1A6 6 0 1 0 8 7.5L10.5 10H3V2.5l2.6 2.6A8 8 0 0 1 12 4zm-1 4h2v4.6l3.2 1.9-1 1.7L11 13.7z"/></svg><span>Relecture</span></button>
+      <button class="nav owner" data-view="vault" title="Coffre-fort (C)"><svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5v3h1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5zm0 2a3 3 0 0 0-3 3v3h6V7a3 3 0 0 0-3-3zm0 9a2 2 0 0 0-1 3.7V19h2v-2.3A2 2 0 0 0 12 13z"/></svg><span>Coffre</span></button>
       <button class="nav owner" data-view="maintenance" title="Maintenance (M)"><svg viewBox="0 0 24 24"><path d="M21.7 18.6l-8.4-8.4a5.5 5.5 0 0 0-7-7l3.5 3.5-2.6 2.6L3.7 5.8a5.5 5.5 0 0 0 7 7l8.4 8.4a1.8 1.8 0 0 0 2.6-2.6z"/></svg><span>Maintenance</span></button>
       <button class="nav owner" data-view="settings" title="Réglages"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Réglages</span></button>
     </nav>
-    <div class="rail-foot"><i id="haDot" class="dot"></i><small id="version">0.4.0</small></div>
+    <div class="rail-foot"><i id="haDot" class="dot"></i><small id="version">0.8.0</small></div>
   </aside>
 
   <main>
@@ -97,6 +98,7 @@
             <div class="tgroup">
               <button class="tbtn" data-t="shot" title="Enregistrer l'image affichée">📷</button>
               <button class="tbtn" data-t="dl" title="Télécharger cette archive">⬇</button>
+              <button class="tbtn vaultbtn" data-t="vault" title="Mettre ce passage au coffre-fort">🔒</button>
               <button class="tbtn" data-t="full" title="Plein écran (F)">⛶</button>
             </div>
           </div>
@@ -105,11 +107,16 @@
             <span class="muted tl-range" id="rRange"></span>
             <span class="spacer"></span><span class="muted" id="rInfo"></span>
           </div>
-          <div class="timeline" id="timeline"><div class="tl-track" id="tlTrack"></div><div class="tl-hours" id="tlHours"></div><div class="tl-cursor" id="tlCursor"></div><div class="tl-hover hidden" id="tlHover"></div></div>
-          <div class="legend"><span><i class="seg-rec"></i>Enregistré</span><span><i class="lv-info"></i>Info</span><span><i class="lv-attention"></i>Attention</span><span><i class="lv-alerte"></i>Alerte</span><span class="muted">Molette sur la frise : zoom · glisser : se déplacer · Espace lecture · J/K/L arrière/pause/avant · , . image par image</span></div>
+          <div class="timeline" id="timeline"><div class="tl-track" id="tlTrack"></div><div class="tl-act" id="tlAct"></div><div class="tl-hours" id="tlHours"></div><div class="tl-cursor" id="tlCursor"></div><div class="tl-hover hidden" id="tlHover"></div></div>
+          <div class="legend"><span><i class="seg-rec"></i>Enregistré</span><span><i class="act-mouvement"></i>Mouvement</span><span><i class="act-personne"></i>Personne</span><span><i class="act-autre"></i>Autre détection</span><span><i class="lv-info"></i>Info</span><span><i class="lv-attention"></i>Attention</span><span><i class="lv-alerte"></i>Alerte</span><span class="muted kbd-hint">Molette sur la frise : zoom · glisser : se déplacer · Espace lecture · J/K/L arrière/pause/avant · , . image par image</span></div>
         </div>
         <aside class="replay-side panel"><h3>Événements du jour</h3><div class="evlist" id="rEvents"></div></aside>
       </div>
+    </section>
+
+    <section id="view-vault" class="view hidden">
+      <div class="vault-head"><div class="vault-sum" id="vaultSum"></div><span class="spacer"></span><button class="btn" id="vaultLock">🔒 Verrouiller</button></div>
+      <div id="vaultBody"></div>
     </section>
 
     <section id="view-maintenance" class="view hidden">
@@ -130,7 +137,7 @@
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=0.6.0"></script>
+<script src="assets/app.js?v=0.8.0"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

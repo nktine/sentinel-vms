@@ -1,8 +1,11 @@
 """Stockage SQLite de SENTINEL : caméras, incidents, médias, réglages et journal technique."""
 import copy
+import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,6 +15,7 @@ DATA = Path(os.getenv("SENTINEL_DATA", "/data"))
 LIVE = DATA / "live"
 RECORDINGS = DATA / "recordings"
 EVENT_MEDIA = DATA / "events"
+VAULT = DATA / "vault"           # coffre-fort : jamais purgé automatiquement
 DB = DATA / "sentinel.db"
 # Dossier partagé avec Home Assistant (map: media) : pièces jointes de l'analyse IA et images des notifications.
 HA_MEDIA = Path(os.getenv("SENTINEL_HA_MEDIA", "/media")) / "sentinel"
@@ -107,7 +111,7 @@ def _columns(con, table):
 
 
 def init():
-    for folder in (DATA, LIVE, RECORDINGS, EVENT_MEDIA):
+    for folder in (DATA, LIVE, RECORDINGS, EVENT_MEDIA, VAULT):
         folder.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(DATA, 0o700)
@@ -152,6 +156,10 @@ def init():
             id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER NOT NULL, kind TEXT NOT NULL,
             file TEXT NOT NULL, created_at TEXT NOT NULL, duration REAL DEFAULT 0)""")
         con.execute("CREATE INDEX IF NOT EXISTS media_incident ON incident_media(incident_id)")
+        con.execute("""CREATE TABLE IF NOT EXISTS vault(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, title TEXT DEFAULT '', note TEXT DEFAULT '',
+            kind TEXT DEFAULT 'extrait', file TEXT NOT NULL, thumb TEXT DEFAULT '', started_at TEXT, ended_at TEXT,
+            duration REAL DEFAULT 0, size INTEGER DEFAULT 0, created_at TEXT NOT NULL)""")
         for i, (cid, name, location) in enumerate(DEFAULT_CAMERAS):
             con.execute("INSERT OR IGNORE INTO cameras(id,name,location,created_at,updated_at,sort) VALUES(?,?,?,?,?,?)",
                         (cid, name, location, now(), now(), i))
@@ -389,3 +397,83 @@ def purge_incidents(days):
     if ids:
         delete_incidents(ids)
     return len(ids)
+
+
+# ---------- coffre-fort ----------
+def _vault_path(name):
+    target = (VAULT / Path(name).name).resolve()
+    return target if target.parent == VAULT.resolve() else None
+
+
+def vault_items():
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM vault ORDER BY started_at DESC, id DESC")]
+
+
+def vault_item(item_id):
+    with db() as con:
+        r = con.execute("SELECT * FROM vault WHERE id=?", (int(item_id),)).fetchone()
+    return dict(r) if r else None
+
+
+def add_vault(camera_id, file, kind="extrait", title="", note="", thumb="", started_at=None, ended_at=None, duration=0):
+    target = _vault_path(file)
+    size = target.stat().st_size if target and target.exists() else 0
+    with db() as con:
+        cur = con.execute("""INSERT INTO vault(camera_id,title,note,kind,file,thumb,started_at,ended_at,duration,size,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (camera_id, title[:120], note[:1000], kind, Path(file).name, Path(thumb).name if thumb else "",
+                                             started_at or now(), ended_at or started_at or now(), float(duration or 0), size, now()))
+        return cur.lastrowid
+
+
+def update_vault(item_id, **fields):
+    fields = {k: str(v)[: (120 if k == "title" else 1000)] for k, v in fields.items() if k in ("title", "note") and v is not None}
+    if not fields:
+        return
+    sets = ",".join(f"{k}=?" for k in fields)
+    with db() as con:
+        con.execute(f"UPDATE vault SET {sets} WHERE id=?", (*fields.values(), int(item_id)))
+
+
+def delete_vault(item_id):
+    item = vault_item(item_id)
+    if not item:
+        return False
+    for name in (item["file"], item["thumb"]):
+        t = _vault_path(name) if name else None
+        if t:
+            t.unlink(missing_ok=True)
+    with db() as con:
+        con.execute("DELETE FROM vault WHERE id=?", (int(item_id),))
+    return True
+
+
+def vault_usage():
+    files = [f for f in VAULT.glob("*") if f.is_file()] if VAULT.exists() else []
+    return {"count": len(vault_items()), "bytes": sum(f.stat().st_size for f in files)}
+
+
+def vault_pin_hash():
+    with db() as con:
+        r = con.execute("SELECT value FROM settings WHERE key='vault_pin'").fetchone()
+    return r["value"] if r else ""
+
+
+def set_vault_pin(pin):
+    """Code du coffre-fort (4 à 8 chiffres), stocké salé et haché ; vide = coffre sans code."""
+    with db() as con:
+        if not pin:
+            con.execute("DELETE FROM settings WHERE key='vault_pin'")
+            return
+        salt = secrets.token_hex(8)
+        digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 120000).hex()
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('vault_pin',?)", (f"{salt}${digest}",))
+
+
+def check_vault_pin(pin):
+    stored = vault_pin_hash()
+    if not stored:
+        return True
+    salt, _, digest = stored.partition("$")
+    test = hashlib.pbkdf2_hmac("sha256", str(pin or "").encode(), salt.encode(), 120000).hex()
+    return hmac.compare_digest(test, digest)
