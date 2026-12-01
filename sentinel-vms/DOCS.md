@@ -24,9 +24,13 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 4. Activez l'**enregistrement continu** des caméras à archiver.
 5. Réglez **Détection et IA**, puis **Stockage** (durées de conservation, code du coffre-fort).
 
+## Automatisations
+
+**Réglages → Automatisations** : SENTINEL peut assurer la détection avec analyse IA et notification, la fin du mode nuit au lever du soleil et la vie privée des caméras. Si Home Assistant a déjà une automatisation équivalente, SENTINEL la signale et propose de la mettre en pause (réactivable au même endroit).
+
 ## Carte pour le tableau de bord
 
-1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=0.8.1` (Module JavaScript).
+1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=0.9.0` (Module JavaScript).
 2. **Modifier le tableau de bord → Ajouter une carte → SENTINEL VMS** : choisissez **Carte** (direct, détections, raccourcis) ou **Application complète**.
 
 ## Coffre-fort

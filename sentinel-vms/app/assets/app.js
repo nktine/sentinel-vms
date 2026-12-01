@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.8.1 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.9.0 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1131,11 +1131,37 @@ function renderSettings() {
       ${step(2, "Raccourcis de la vue Direct", "")}
       <div class="field full">${hidden("shortcuts", list(s.shortcuts))}<div class="taglist" id="scTags">${s.shortcuts.map((e) => `<span class="tag">${esc((P.shortcuts || []).find((x) => x.entity_id === e)?.name || (S.dash?.shortcuts || []).find((x) => x.entity_id === e)?.name || e)}<button type="button" data-untag="${esc(e)}">✕</button></span>`).join("") || '<span class="muted">Aucun raccourci.</span>'}</div>
       <div style="display:flex;gap:8px;margin-top:8px"><select id="scAdd" style="flex:1"><option value="">Ajouter un raccourci…</option>${(P.shortcuts || []).filter((x) => !s.shortcuts.includes(x.entity_id)).map((x) => `<option value="${esc(x.entity_id)}">${esc(x.name)}</option>`).join("")}</select></div></div>`;
-  if (S.stab === "privacy") html = `<p class="muted">Si une automatisation Home Assistant masque déjà vos caméras, laissez cette option désactivée.</p>
-      <div class="opts">${toggle("Vie privée automatique", "Masque les caméras choisies quand tous les occupants sont à la maison.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "La nuit (téléphones en charge, TV éteinte), les caméras se réactivent pour surveiller.", "privacy.night_watch", pv.night_watch)}</div>
-      ${multi("Caméras concernées", "privacy.cameras", pv.cameras, cams.map((c) => ({ entity_id: c.id, name: c.name })))}
-      ${multi("Charge des téléphones", "privacy.phones", pv.phones, P.phones)}
-      <div class="form">${fld("TV éteinte depuis au moins (minutes)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>`;
+  if (S.stab === "automations") {
+    if (!S.autos) { api("api/automations").then((r) => { S.autos = r; if (S.stab === "automations") renderSettings(); }).catch((e) => { S.autos = { ha: [], err: e.message }; renderSettings(); }); }
+    const A = S.autos || { ha: [] }; const au = s.automations || { detection: true, night_reset: false };
+    const dups = (roles) => (A.ha || []).filter((x) => roles.includes(x.role));
+    const dupHtml = (roles, active) => { const xs = dups(roles); if (!S.autos) return '<div class="muted autoline">Recherche des automatisations Home Assistant…</div>';
+      if (!xs.length) return '<div class="muted autoline">Aucune automatisation Home Assistant équivalente.</div>';
+      const on = xs.filter((x) => x.on && x.role !== "clips");
+      return `<div class="hadups"><div class="hadh"><b>Dans Home Assistant</b>${active && on.length ? `<button type="button" class="btn danger" data-hapause="${roles.join(",")}">${on.length > 1 ? `Mettre en pause les ${on.length} en double` : "Mettre en pause le doublon"}</button>` : ""}</div>
+        ${active && on.length ? `<div class="assist warn"><div><b>Doublon</b><span>SENTINEL et Home Assistant feraient la même chose : mettez en pause la version Home Assistant.</span></div></div>` : ""}
+        ${xs.map((x) => `<div class="harow"><span class="pill ${x.on ? "good" : ""}">${x.on ? "Active" : "En pause"}</span><span class="han">${esc(x.name)}${x.role === "clips" ? '<small>clips utilisés par d\'autres cartes : à garder si besoin</small>' : ""}</span><button type="button" class="btn" data-hatoggle="${esc(x.entity_id)}" data-enable="${x.on ? "" : "1"}">${x.on ? "Mettre en pause" : "Réactiver"}</button></div>`).join("")}</div>`; };
+    const amode = { always: "à chaque détection", absence_or_night: "en absence, la nuit ou alarme armée", off: "jamais" }[s.analysis.mode];
+    const nmode = { always: "à chaque détection", absence_night_alert: "en absence, la nuit ou sur alerte", off: "jamais" }[s.notify.mode];
+    html = `<p class="muted">SENTINEL peut assurer lui-même ces automatismes, avec vos réglages. Si la même automatisation existe dans Home Assistant, mettez-la en pause pour éviter les doublons (elle reste réactivable ici).</p>
+      <div class="autocard">${step("📷", "Détection, analyse IA et notification", `Sur chaque mouvement : images et clip, analyse IA ${esc(amode)}, notification ${esc(nmode)}.`)}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Analyse et notification des détections des caméras.", "automations.detection", au.detection)}</div>
+        <div class="foot" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn" data-stabgo="detection">Régler l'IA et les notifications</button></div>
+        ${dupHtml(["detection", "clips"], au.detection)}</div>
+      <div class="autocard">${step("🌅", "Fin du mode nuit au lever du soleil", "Remet l'interrupteur « mode nuit caméra » à off quand le soleil se lève.")}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Au lever du soleil, le mode nuit caméra se désactive.", "automations.night_reset", au.night_reset)}</div>
+        <div class="form" style="margin-top:12px">${single("Interrupteur « mode nuit caméra »", "privacy.night_entity", pv.night_entity, P.guest, "Allumé = caméras actives la nuit, même si vous êtes là.")}</div>
+        ${dupHtml(["night_reset"], au.night_reset)}</div>
+      <div class="autocard">${step("🙈", "Vie privée", "Masque les caméras quand vous êtes là ; les réactive en absence, la nuit quand tout le monde dort, ou en mode nuit caméra.")}
+        <div class="opts">${toggle("Assurée par SENTINEL", "Vie privée automatique des caméras choisies.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "Tout le monde est là, téléphones en charge, soleil couché, TV éteinte : les caméras surveillent.", "privacy.night_watch", pv.night_watch)}</div>
+        <div class="sub">Masquer quand…</div>
+        ${radios("privacy.when", pv.when || "all", [["any", "Quelqu'un est à la maison", "Un occupant ou des invités suffisent."], ["all", "Tout le monde est à la maison", "Tous les occupants présents."]])}
+        ${multi("Caméras concernées", "privacy.cameras", pv.cameras, cams.map((c) => ({ entity_id: c.id, name: c.name })))}
+        ${multi("Charge des téléphones (veille de nuit)", "privacy.phones", pv.phones, P.phones)}
+        <div class="form">${single("TV (veille de nuit)", "tv.media_player", s.tv.media_player, P.media_player)}${fld("TV éteinte depuis au moins (minutes)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>
+        <p class="muted" style="margin:10px 0 0;font-size:12px">Les occupants se choisissent dans « Maison et raccourcis ». Le mode nuit caméra est l'interrupteur choisi plus haut.</p>
+        ${dupHtml(["privacy"], pv.auto)}</div>`;
+  }
   if (S.stab === "storage") html = `<div class="form">
       ${fld("Garder l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
       ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
@@ -1213,10 +1239,20 @@ $("#settingsBody").addEventListener("submit", async (e) => {
       await post("api/vault/pin", { current: f.elements.current?.value || "", pin }); V.token = ""; sessionStorage.removeItem("sentinel.vault");
       toast(pin ? "Code du coffre-fort enregistré" : "Code du coffre-fort retiré"); return renderSettings();
     }
-    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); refresh(); renderSettings(); }
+    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); S.autos = null; refresh(); renderSettings(); }
   } catch (er) { toast(er.message); }
 });
 $("#settingsBody").addEventListener("click", async (e) => {
+  const sg = e.target.closest("[data-stabgo]"); if (sg) { S.stab = sg.dataset.stabgo; $$("#settingsTabs button").forEach((x) => x.classList.toggle("on", x.dataset.stab === S.stab)); return renderSettings(); }
+  const hp = e.target.closest("[data-hapause]"); const ht = e.target.closest("[data-hatoggle]");
+  if (hp || ht) {
+    const roles = hp ? hp.dataset.hapause.split(",") : null;
+    const ids = hp ? (S.autos?.ha || []).filter((x) => roles.includes(x.role) && x.on && x.role !== "clips").map((x) => x.entity_id) : [ht.dataset.hatoggle];
+    const enable = ht ? !!ht.dataset.enable : false;
+    const run = async () => { try { const r = await post("api/automations/ha", { entity_ids: ids, enable }); toast(`${r.count} automatisation(s) ${enable ? "réactivée(s)" : "mise(s) en pause"} dans Home Assistant`); } catch (er) { toast(er.message); } S.autos = null; renderSettings(); };
+    if (!enable) return armed(hp || ht, "Touchez encore pour mettre en pause", run);
+    return run();
+  }
   const un = e.target.closest("[data-untag]");
   if (un) { S.settings.shortcuts = S.settings.shortcuts.filter((x) => x !== un.dataset.untag); return renderSettings(); }
   if (e.target.closest("[data-autoconf]")) return autoConfigure(e.target.closest("[data-autoconf]"));

@@ -485,6 +485,19 @@ input[type=time]::-webkit-calendar-picker-indicator{filter:invert(.8)}
   .replay-side{max-height:340px}
 }
 
+
+/* automatisations */
+.autocard{padding:4px 18px 18px;margin:14px 0;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.02)}
+.autocard .step{margin-top:14px}
+.autoline{font-size:12.5px;margin-top:12px}
+.hadups{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line2);display:flex;flex-direction:column;gap:8px}
+.hadh{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.hadh b{font-size:12.5px;color:var(--muted);letter-spacing:.04em}
+.hadups .assist{margin:0;padding:10px 14px}
+.harow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.03)}
+.harow .han{flex:1;min-width:0;font-size:13px;display:flex;flex-direction:column}.harow .han small{color:var(--faint);font-size:11px}
+.harow .btn{height:34px;padding:0 12px;font-size:12px}
+@media (max-width:760px){.autocard{padding:2px 12px 14px}.harow{flex-wrap:wrap}.harow .btn{width:100%}}
+
 /* ================================================================ téléphone */
 @media (max-width:760px){
   main{padding:12px 10px 86px}

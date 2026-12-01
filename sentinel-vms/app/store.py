@@ -84,7 +84,11 @@ DEFAULT_SETTINGS = {
         "night_watch": True,
         "phones": [],
         "tv_off_minutes": 15,
+        "when": "all",          # all : masquer quand tout le monde est là ; any : dès qu'une personne est là
+        "night_entity": "",     # interrupteur « mode nuit caméra » : force la surveillance de nuit
     },
+    # automatismes gérés par SENTINEL (à la place des automatisations Home Assistant équivalentes)
+    "automations": {"detection": True, "night_reset": False},
 }
 
 
