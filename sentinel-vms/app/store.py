@@ -38,6 +38,7 @@ DEFAULT_HA = {
     "status": "",          # sensor d'état de la caméra
     "reboot": "",          # button de redémarrage
     "time_sync": "",       # button de synchronisation de l'heure
+    "siren": "",           # siren manuelle de la caméra
     "switches": [],        # switches supplémentaires (détections, sirène, projecteur, WDR…)
 }
 
@@ -46,6 +47,7 @@ DEFAULT_SETTINGS = {
     "incident_retention_days": 30, # détections, clips et analyses
     "incident_gap_seconds": 90,    # deux mouvements plus proches sont regroupés
     "clip_seconds": 20,
+    "clip_quality": "hd",          # hd (pleine définition) | sd (léger)
     "sd_alert_percent": 85,
     "analysis": {
         "mode": "absence_or_night",  # always | absence_or_night | off

@@ -14,6 +14,20 @@ import urllib.request
 
 log = logging.getLogger("sentinel.ha")
 
+def container_env(name):
+    """Variable d'environnement du conteneur, y compris quand s6-overlay ne la transmet pas."""
+    if os.getenv(name):
+        return os.getenv(name)
+    for folder in ("/run/s6/container_environment", "/var/run/s6/container_environment"):
+        try:
+            value = open(os.path.join(folder, name), encoding="utf-8").read().strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return ""
+
+
 def _token():
     """Jeton du Supervisor. Avec s6-overlay, l'environnement du conteneur n'est pas toujours transmis à la
     commande : on le relit alors dans /run/s6/container_environment."""
@@ -163,6 +177,7 @@ ROLES = {
     "reboot": ("button", ("redemarrer", "restart", "reboot")),
     "time_sync": ("button", ("date_and_time", "synchroniser", "sync_time")),
     "motion": ("binary_sensor", ("motion_alarm", "human", "personne", "motion", "mouvement")),
+    "siren": ("siren", ("sirene", "siren")),
 }
 PTZ = {"up": ("ptz_haut", "ptz_up"), "down": ("ptz_bas", "ptz_down"), "left": ("ptz_gauche", "ptz_left"), "right": ("ptz_droite", "ptz_right")}
 # Interrupteurs Imou utiles dans l'interface (dans cet ordre), les autres restent disponibles en mode avancé.
@@ -213,7 +228,7 @@ def mapping_for(device):
     related = [e for e in _states if kw and kw in e.split(".", 1)[1]]
     m = {"prefix": kw, "ptz": {k: _pick(ents, "button", w) for k, w in PTZ.items()}, "switches": []}
     for role, (domain, words) in ROLES.items():
-        m[role] = _pick(ents, domain, words) or (_pick(related, domain, words) if role in ("motion", "time_sync") else "")
+        m[role] = _pick(ents, domain, words) or (_pick(related, domain, words) if role in ("motion", "time_sync", "siren") else "")
     used = {v for v in m.values() if isinstance(v, str)}
     switches = [e for e in ents if e.startswith("switch.") and e not in used and value(e) not in (None, "unknown", "unavailable")]
     rank = lambda e: next((i for i, w in enumerate(USEFUL_SWITCHES) if w in e), 99)
