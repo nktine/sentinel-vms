@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.4.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.4.1 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -93,6 +93,12 @@ async function refresh() {
     $("#tvBtn").classList.toggle("hidden", !d.tv);
     renderFilter();
     if (S.view === "live") { first ? renderLive() : updateLive(); renderRecent(); renderShortcuts(); }
+    const todo = [];
+    if (!d.home_assistant) todo.push("Home Assistant n'est pas connecté : redémarrez l'application.");
+    const notConf = d.cameras.filter((c) => !c.configured); if (notConf.length) todo.push(`${notConf.map((c) => c.name).join(", ")} : adresse IP et code de sécurité à renseigner.`);
+    const noHa = d.home_assistant ? d.cameras.filter((c) => c.configured && !c.ha.prefix) : []; if (noHa.length) todo.push(`${noHa.map((c) => c.name).join(", ")} : à associer à Home Assistant (orientation, mouvement…).`);
+    $("#setupHint").classList.toggle("hidden", !todo.length || S.focus !== null);
+    $("#setupHintText").textContent = todo.join(" ");
     if (first && location.hash.slice(1) in TITLES) go(location.hash.slice(1));
   } catch (e) { $("#haDot").classList.remove("on"); }
 }
@@ -238,7 +244,7 @@ async function startStream(t, c, q) {
 }
 function streamError(t, c, msg) {
   stopStream(t); t.q = "error";
-  showState(t, `${ICON.cam}<b>${esc(msg)}</b><button class="btn" data-act="retry">Réessayer</button>`, true);
+  showState(t, `${ICON.cam}<b>${esc(msg)}</b><span style="display:flex;gap:8px"><button class="btn" data-act="retry">Réessayer</button><button class="btn owner" data-act="configure">Réglages</button></span>`, true);
 }
 function stopStream(t) {
   clearInterval(t.ka); t.ka = null;
@@ -618,123 +624,208 @@ $("#maintGrid").addEventListener("click", async (e) => {
   if (a === "reboot") return armed(b, "Touchez encore", run); run();
 });
 
-// ---------------------------------------------------------------- réglages
-let entitiesLoaded = false;
+// ---------------------------------------------------------------- réglages (guidés)
+const SETUP = { devices: null, pickers: null, test: {} };
 async function loadSettings() {
   try { S.settings = await api("api/settings"); } catch (e) { return toast(e.message); }
-  if (!entitiesLoaded) api("api/ha/entities").then((l) => { entitiesLoaded = true; $("#entityList").innerHTML = l.map((x) => `<option value="${esc(x.entity_id)}">${esc(x.name)}</option>`).join(""); }).catch(() => {});
   $$("#settingsTabs button").forEach((b) => b.classList.toggle("on", b.dataset.stab === S.stab));
   renderSettings();
+  if (S.dash?.home_assistant) {
+    const [d, p] = await Promise.all([api("api/setup/devices").catch(() => []), api("api/setup/pickers").catch(() => null)]);
+    SETUP.devices = d; SETUP.pickers = p; renderSettings();
+  }
 }
 $("#settingsTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-stab]"); if (!b) return; S.stab = b.dataset.stab; $$("#settingsTabs button").forEach((x) => x.classList.toggle("on", x === b)); renderSettings(); });
-const fld = (label, name, value, o = {}) => `<label class="field ${o.full ? "full" : ""}"><span>${label}${o.hint ? ` <span class="hint">${o.hint}</span>` : ""}</span>${o.area ? `<textarea name="${name}" rows="${o.rows || 2}" placeholder="${esc(o.ph || "")}">${esc(value)}</textarea>` : `<input name="${name}" value="${esc(value ?? "")}" type="${o.type || "text"}" ${o.list ? 'list="entityList"' : ""} placeholder="${esc(o.ph || "")}" ${o.attrs || ""} autocomplete="off">`}</label>`;
-const sel = (label, name, value, opts) => `<label class="field"><span>${label}</span><select name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(value) ? "selected" : ""}>${l}</option>`).join("")}</select></label>`;
-const chk = (label, name, on) => `<label class="check"><input type="checkbox" name="${name}" ${on ? "checked" : ""}>${label}</label>`;
-const list = (v) => (v || []).join(", ");
-const splitList = (v) => String(v || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+const fld = (label, name, value, o = {}) => `<label class="field ${o.full ? "full" : ""}"><span>${label}</span>${o.area ? `<textarea name="${name}" rows="${o.rows || 2}" placeholder="${esc(o.ph || "")}">${esc(value)}</textarea>` : `<input name="${name}" value="${esc(value ?? "")}" type="${o.type || "text"}" placeholder="${esc(o.ph || "")}" ${o.attrs || ""} autocomplete="off">`}${o.hint ? `<small class="hint">${o.hint}</small>` : ""}</label>`;
+const hidden = (name, value) => `<input type="hidden" name="${name}" value="${esc(value ?? "")}">`;
+const toggle = (title, desc, name, on) => `<label class="opt"><span><b>${title}</b><small>${desc}</small></span><input type="checkbox" name="${name}" ${on ? "checked" : ""}><i class="switch-ui"></i></label>`;
+function single(label, name, value, items, hint) {
+  const known = (items || []).some((x) => x.entity_id === value);
+  return `<label class="field"><span>${label}</span><select name="${name}"><option value="">— Aucun —</option>${value && !known ? `<option value="${esc(value)}" selected>${esc(value)}</option>` : ""}${(items || []).map((x) => `<option value="${esc(x.entity_id)}" ${x.entity_id === value ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>${hint ? `<small class="hint">${hint}</small>` : ""}</label>`;
+}
+function multi(label, name, values, items, hint) {
+  const all = [...(items || [])]; (values || []).forEach((v) => { if (!all.some((x) => x.entity_id === v)) all.push({ entity_id: v, name: v }); });
+  return `<div class="field full"><span>${label}</span><div class="choices" data-multi="${name}">${all.length ? all.map((x) => `<label class="choice"><input type="checkbox" value="${esc(x.entity_id)}" ${(values || []).includes(x.entity_id) ? "checked" : ""}><span>${esc(x.name)}${x.state && !/^\d{4}-/.test(x.state) ? `<em>${esc(stateLabel(x.state))}</em>` : ""}</span></label>`).join("") : '<span class="muted">Rien trouvé dans Home Assistant.</span>'}</div>${hint ? `<small class="hint">${hint}</small>` : ""}</div>`;
+}
+const radios = (name, value, opts) => `<div class="radios">${opts.map(([v, t, d]) => `<label class="radio ${v === value ? "on" : ""}"><input type="radio" name="${name}" value="${v}" ${v === value ? "checked" : ""}><b>${t}</b><small>${d}</small></label>`).join("")}</div>`;
+const stateLabel = (s) => ({ home: "à la maison", not_home: "absent", on: "allumé", off: "éteint", unknown: "inconnu", unavailable: "indisponible", disarmed: "désarmée", playing: "en lecture", idle: "inactif" }[s] || s);
+const step = (n, title, desc) => `<div class="step"><span class="num">${n}</span><div><h4>${title}</h4>${desc ? `<p>${desc}</p>` : ""}</div></div>`;
+
+function capsHtml(m) {
+  const caps = [["ptz", "Orientation", m && Object.values(m.ptz || {}).every(Boolean)], ["presets", "Positions", m?.presets], ["privacy", "Confidentialité", m?.privacy], ["motion", "Mouvement", m?.motion], ["night_vision", "Vision nocturne", m?.night_vision], ["storage", "Carte SD", m?.storage], ["reboot", "Redémarrage", m?.reboot], ["time_sync", "Heure", m?.time_sync]];
+  return caps.map(([, l, ok]) => `<span class="cap ${ok ? "ok" : ""}">${ok ? "✓" : "–"} ${l}</span>`).join("") + `<span class="cap ${m?.switches?.length ? "ok" : ""}">${m?.switches?.length || 0} réglages</span>`;
+}
+function cameraForm(c, i) {
+  const t = SETUP.test[c.id];
+  const devs = SETUP.devices || [];
+  const cur = devs.find((d) => d.keyword === c.ha.prefix) || null;
+  const status = t ? (t.ok ? ["good", "Connectée"] : ["bad", "Pas de connexion"]) : c.configured ? (c.codec ? ["good", "Connectée"] : ["", "Configurée"]) : ["warn", "À configurer"];
+  const haOk = S.dash?.home_assistant;
+  return `<form class="panel cam-form" data-camform="${esc(c.id)}" style="--c:${camColor(c, i)}">
+    <div class="head"><h2><i></i>${esc(c.name)}</h2><div class="pills"><span class="pill ${status[0]}">${status[1]}</span>${c.codec ? `<span class="pill">${esc(c.codec.toUpperCase())}${c.sub_codec ? " · SD " + esc(c.sub_codec.toUpperCase()) : ""}</span>` : ""}</div></div>
+
+    ${step(1, "Connexion à la caméra", "L'adresse IP se trouve dans l'appli Imou (Appareil → Paramètres → Infos réseau). Le mot de passe est le <b>code de sécurité</b> à 6 caractères imprimé sous la caméra.")}
+    <div class="form">
+      ${fld("Nom", "name", c.name)}${fld("Pièce", "location", c.location, { ph: "Salon, terrasse…" })}
+      ${fld("Adresse IP", "ip", c.ip, { ph: "192.168.1.50" })}
+      ${fld("Code de sécurité", "password", "", { type: "password", ph: c.password_configured ? "•••••• (enregistré)" : "ABC123", attrs: 'autocomplete="new-password"' })}
+    </div>
+    <details class="adv"><summary>Réglages avancés de connexion</summary><div class="form">
+      ${fld("Identifiant", "username", c.username || "admin", { hint: "admin sur les caméras Imou" })}${fld("Port RTSP", "port", c.port || 554, { type: "number", hint: "554 (et non 37777, réservé à l'appli Imou)" })}
+      ${fld("Flux principal (HD)", "rtsp_path", c.rtsp_path, { full: true })}${fld("Sous-flux (SD)", "sub_path", c.sub_path, { full: true, hint: "Laissez vide pour utiliser le flux HD partout." })}
+    </div></details>
+    <div class="testline">${t ? `<span class="pill ${t.ok ? "good" : "bad"}">${t.ok ? "✓" : "✕"}</span><span>${esc(t.msg)}</span>` : '<span class="muted">Enregistrez puis testez la connexion.</span>'}<span class="spacer"></span><button type="button" class="btn" data-test>Tester la connexion</button></div>
+
+    ${step(2, "Pilotage depuis Home Assistant", "Choisissez la caméra Imou correspondante : orientation, positions, confidentialité, détection de mouvement et réglages sont associés automatiquement.")}
+    ${haOk ? `<div class="form"><label class="field full"><span>Caméra Imou dans Home Assistant</span><select data-device><option value="">— Aucune —</option>${devs.map((d) => `<option value="${esc(d.id)}" ${cur && cur.id === d.id ? "selected" : ""}>${esc(d.name)}${d.camera_guess === c.id && !cur ? " (suggérée)" : ""}</option>`).join("")}</select></label></div>
+      <div class="caps">${capsHtml(c.ha.prefix ? c.ha : null)}</div>` : '<div class="empty">Home Assistant n\'est pas connecté à SENTINEL : redémarrez l\'application, puis revenez ici.</div>'}
+    <details class="adv"><summary>Modifier les entités une par une</summary><div class="form">
+      ${fld("Mot-clé", "ha.prefix", c.ha.prefix)}${fld("Mouvement", "ha.motion", c.ha.motion)}${fld("Confidentialité", "ha.privacy", c.ha.privacy)}
+      ${fld("PTZ haut", "ha.ptz.up", c.ha.ptz.up)}${fld("PTZ bas", "ha.ptz.down", c.ha.ptz.down)}${fld("PTZ gauche", "ha.ptz.left", c.ha.ptz.left)}${fld("PTZ droite", "ha.ptz.right", c.ha.ptz.right)}
+      ${fld("Positions", "ha.presets", c.ha.presets)}${fld("Vision nocturne", "ha.night_vision", c.ha.night_vision)}${fld("Carte SD", "ha.storage", c.ha.storage)}${fld("État", "ha.status", c.ha.status)}
+      ${fld("Redémarrer", "ha.reboot", c.ha.reboot)}${fld("Heure", "ha.time_sync", c.ha.time_sync)}${fld("Réglages affichés", "ha.switches", list(c.ha.switches), { full: true, area: true })}
+    </div></details>
+
+    ${step(3, "Options", "")}
+    <div class="opts">
+      ${toggle("Caméra active", "Affichée en direct et surveillée.", "enabled", c.enabled)}
+      ${toggle("Enregistrement continu", "Archive 24 h/24, consultable dans Relecture.", "auto_record", c.auto_record)}
+      ${toggle("Image instantanée", "Garde le flux léger ouvert pour un affichage immédiat.", "preload_sd", c.preload_sd)}
+    </div>
+    <div class="form" style="margin-top:12px">${fld("Ce que voit la caméra d'habitude (aide l'analyse IA)", "decor", c.decor, { full: true, area: true, ph: "Ex. canapé gris, baie vitrée sur la terrasse, chat roux" })}${fld("Couleur", "color", c.color || camColor(c, i), { type: "color" })}</div>
+    <div class="foot"><button type="button" class="btn danger" data-delcam>Supprimer</button><span class="spacer"></span><button class="btn primary">Enregistrer</button></div>
+  </form>`;
+}
 function renderSettings() {
-  const s = S.settings; const cams = S.dash?.cameras || []; const body = $("#settingsBody");
+  const s = S.settings; const cams = S.dash?.cameras || []; const body = $("#settingsBody"); const P = SETUP.pickers || {};
+  const haOk = S.dash?.home_assistant;
+  const banner = haOk ? `<div class="assist"><div><b>Configuration automatique</b><span>SENTINEL associe vos caméras Imou et remplit les réglages depuis Home Assistant. Vous pourrez tout ajuster ensuite.</span></div><button class="btn primary" data-autoconf>✦ Tout configurer</button></div>`
+    : `<div class="assist warn"><div><b>Home Assistant non connecté</b><span>Redémarrez l'application SENTINEL (Paramètres → Applications → SENTINEL → Redémarrer) pour activer le pilotage, les détections et l'IA.</span></div></div>`;
   if (S.stab === "cameras") {
-    body.innerHTML = cams.map((c, i) => `<form class="panel cam-form" data-camform="${esc(c.id)}" style="--c:${camColor(c, i)}">
-      <div class="head"><h2><i></i>${esc(c.name)} <span class="muted" style="font-weight:500">· ${esc(c.id)}</span></h2><div class="pills"><span class="pill ${c.configured ? "good" : ""}">${c.configured ? "Configurée" : "À configurer"}</span>${c.codec ? `<span class="pill">${esc(c.codec.toUpperCase())}</span>` : ""}</div></div>
-      <div class="form">
-        ${fld("Nom", "name", c.name)}${fld("Emplacement", "location", c.location)}${fld("Couleur", "color", c.color || camColor(c, i), { type: "color" })}
-        ${fld("Adresse IP / hôte", "ip", c.ip, { ph: "192.168.1.50" })}${fld("Port RTSP", "port", c.port || 554, { type: "number" })}
-        ${fld("Identifiant", "username", c.username)}${fld("Mot de passe", "password", "", { type: "password", ph: c.password_configured ? "Enregistré — vide pour conserver" : "Mot de passe RTSP", attrs: 'autocomplete="new-password"' })}
-        ${fld("Flux principal (HD)", "rtsp_path", c.rtsp_path, { full: true })}${fld("Sous-flux (SD)", "sub_path", c.sub_path, { full: true, hint: "vide = utiliser le flux HD" })}
-        ${fld("Décor habituel (aide l'IA)", "decor", c.decor, { full: true, area: true, ph: "Ex. canapé gris, baie vitrée sur la terrasse, chat roux" })}
-      </div>
-      <div class="pills" style="margin-top:14px;gap:18px">${chk("Caméra active", "enabled", c.enabled)}${chk("Enregistrement continu", "auto_record", c.auto_record)}${chk("Préchauffer le flux SD", "preload_sd", c.preload_sd)}</div>
-      <div class="sub">Entités Home Assistant (intégration Imou)</div>
-      <div class="form">
-        <label class="field"><span>Préfixe des entités</span><div style="display:flex;gap:6px"><input name="ha.prefix" value="${esc(c.ha.prefix)}" placeholder="salon_rex_3d" style="flex:1"><button type="button" class="btn" data-discover>Détecter</button></div></label>
-        ${fld("Mouvement / détection humaine", "ha.motion", c.ha.motion, { list: 1 })}${fld("Vie privée (switch)", "ha.privacy", c.ha.privacy, { list: 1 })}
-        ${fld("PTZ haut", "ha.ptz.up", c.ha.ptz.up, { list: 1 })}${fld("PTZ bas", "ha.ptz.down", c.ha.ptz.down, { list: 1 })}${fld("PTZ gauche", "ha.ptz.left", c.ha.ptz.left, { list: 1 })}${fld("PTZ droite", "ha.ptz.right", c.ha.ptz.right, { list: 1 })}
-        ${fld("Positions enregistrées", "ha.presets", c.ha.presets, { list: 1 })}${fld("Vision nocturne", "ha.night_vision", c.ha.night_vision, { list: 1 })}
-        ${fld("Carte SD (%)", "ha.storage", c.ha.storage, { list: 1 })}${fld("État", "ha.status", c.ha.status, { list: 1 })}
-        ${fld("Redémarrer", "ha.reboot", c.ha.reboot, { list: 1 })}${fld("Synchroniser l'heure", "ha.time_sync", c.ha.time_sync, { list: 1 })}
-        ${fld("Réglages affichés (switches)", "ha.switches", list(c.ha.switches), { full: true, area: true, hint: "séparés par des virgules" })}
-      </div>
-      <div class="foot"><button type="button" class="btn danger" data-delcam>Supprimer la caméra</button><span class="spacer"></span><button type="button" class="btn" data-test>Tester la connexion</button><button class="btn primary">Enregistrer</button></div>
-    </form>`).join("") + `<form class="panel" id="addCam"><div class="sub" style="margin-top:0">Ajouter une caméra</div><div class="form">${fld("Identifiant", "id", "", { ph: "garage" })}${fld("Nom", "name", "", { ph: "Garage" })}</div><div class="foot"><button class="btn primary">Ajouter</button></div></form>`;
+    body.innerHTML = banner + cams.map(cameraForm).join("") + `<form class="panel" id="addCam"><div class="sub" style="margin-top:0">Ajouter une caméra</div><div class="form">${fld("Identifiant court", "id", "", { ph: "garage", hint: "minuscules, sans espace" })}${fld("Nom", "name", "", { ph: "Garage" })}</div><div class="foot"><button class="btn primary">Ajouter</button></div></form>`;
     return;
   }
   const a = s.analysis, p = s.presence, n = s.notify, tv = s.tv, pv = s.privacy;
   let html = "";
-  if (S.stab === "detection") html = `<div class="sub" style="margin-top:0">Analyse IA</div><div class="form">
-      ${sel("Quand analyser", "analysis.mode", a.mode, [["absence_or_night", "En absence, la nuit ou alarme armée"], ["always", "À chaque détection"], ["off", "Jamais (manuel uniquement)"]])}
-      ${fld("Images par analyse", "analysis.images", a.images, { type: "number", attrs: 'min="1" max="5"' })}
-      ${fld("Moteurs IA, par ordre de priorité", "analysis.engines", list(a.engines), { full: true, hint: "entités ai_task, le suivant sert de secours", list: 1 })}</div>
-    <div class="sub">Regroupement et clips</div><div class="form">
-      ${fld("Regrouper les mouvements espacés de moins de (s)", "incident_gap_seconds", s.incident_gap_seconds, { type: "number" })}
-      ${fld("Durée d'un clip (s)", "clip_seconds", s.clip_seconds, { type: "number" })}</div>
-    <div class="sub">Notifications</div><div class="form">
-      ${sel("Quand notifier", "notify.mode", n.mode, [["absence_night_alert", "En absence, la nuit ou en cas d'alerte"], ["always", "À chaque détection"], ["off", "Jamais"]])}
-      ${fld("Services de notification", "notify.services", list(n.services), { full: true, hint: "ex. notify.mobile_app_iphone" })}</div>`;
-  if (S.stab === "home") html = `<div class="sub" style="margin-top:0">Présence</div><div class="form">
-      ${fld("Occupants (person.*)", "presence.people", list(p.people), { full: true, list: 1 })}
-      ${fld("Mode invités", "presence.guest_entity", p.guest_entity, { list: 1, hint: "allumé = accès restreint" })}${fld("Alarme", "presence.alarm_entity", p.alarm_entity, { list: 1 })}</div>
-    <div class="sub">TV du salon (enregistreur)</div><div class="form">
-      ${fld("Lecteur multimédia de la TV", "tv.media_player", tv.media_player, { list: 1 })}${fld("Télécommande", "tv.remote", tv.remote, { list: 1 })}
-      ${fld("Commande d'entrée", "tv.command", tv.command)}${fld("Source attendue contient", "tv.source_match", tv.source_match)}</div>
-    <div class="sub">Raccourcis de la vue Direct</div><div class="form">
-      ${fld("Entités", "shortcuts", list(s.shortcuts), { full: true, area: true, rows: 3, hint: "switch, light, input_boolean, siren, alarm_control_panel, scene, script…" })}</div>`;
-  if (S.stab === "privacy") html = `<div class="sub" style="margin-top:0">Vie privée automatique</div>
-    <p class="muted">Les caméras choisies sont masquées quand tous les occupants sont à la maison. En veille de nuit (tous présents, téléphones en charge, soleil couché, TV éteinte depuis le délai choisi), elles redeviennent actives pour surveiller pendant le sommeil. « Afficher l'image » lève le masque jusqu'au prochain changement de situation. Laissez désactivé si une automatisation Home Assistant gère déjà la vie privée.</p>
-    <div class="pills" style="gap:18px;margin:10px 0 14px">${chk("Activer la vie privée automatique", "privacy.auto", pv.auto)}${chk("Veille de nuit", "privacy.night_watch", pv.night_watch)}</div>
-    <div class="pills" style="gap:18px;margin-bottom:14px">${cams.map((c) => chk(esc(c.name), "privacy.cam." + c.id, pv.cameras.includes(c.id))).join("")}</div>
-    <div class="form">${fld("Capteurs de charge des téléphones", "privacy.phones", list(pv.phones), { full: true, list: 1 })}${fld("TV éteinte depuis (min)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>`;
+  if (S.stab === "detection") html = `${step(1, "Quand analyser une détection avec l'IA ?", "")}
+      ${radios("analysis.mode", a.mode, [["absence_or_night", "Absence, nuit ou alarme", "Recommandé : pas d'analyse quand vous êtes là en journée."], ["always", "Toujours", "Chaque mouvement est décrit par l'IA."], ["off", "Jamais", "Seulement avec « Réanalyser »."]])}
+      ${multi("Moteurs IA (le premier coché est utilisé, les suivants servent de secours)", "analysis.engines", a.engines, P.engines)}
+      ${step(2, "Quand vous prévenir ?", "")}
+      ${radios("notify.mode", n.mode, [["absence_night_alert", "Absence, nuit ou alerte", "Recommandé."], ["always", "À chaque détection", "Beaucoup de notifications."], ["off", "Jamais", ""]])}
+      ${multi("Téléphones à notifier", "notify.services", n.services, P.notify)}
+      ${step(3, "Clips", "")}
+      <div class="form">${fld("Durée d'un clip (secondes)", "clip_seconds", s.clip_seconds, { type: "number" })}${fld("Regrouper les mouvements espacés de moins de (secondes)", "incident_gap_seconds", s.incident_gap_seconds, { type: "number" })}${fld("Images envoyées à l'IA", "analysis.images", a.images, { type: "number", attrs: 'min="1" max="5"' })}</div>`;
+  if (S.stab === "home") html = `${step(1, "Qui habite ici ?", "Sert à savoir si la maison est vide.")}
+      ${multi("Occupants", "presence.people", p.people, P.people)}
+      <div class="form">${single("Mode invités", "presence.guest_entity", p.guest_entity, P.guest, "Allumé = accès limité au direct.")}${single("Alarme", "presence.alarm_entity", p.alarm_entity, P.alarm)}</div>
+      ${step(2, "TV du salon", "Le bouton TV affiche la mosaïque de l'enregistreur Imou.")}
+      <div class="form">${single("TV", "tv.media_player", tv.media_player, P.media_player)}${single("Télécommande de la TV", "tv.remote", tv.remote, P.remote)}${fld("Entrée de l'enregistreur", "tv.command", tv.command, { hint: "TV_INPUT_HDMI_3 pour HDMI 3" })}${fld("Nom de la source attendue", "tv.source_match", tv.source_match)}</div>
+      ${step(3, "Raccourcis de la vue Direct", "")}
+      <div class="field full">${hidden("shortcuts", list(s.shortcuts))}<div class="taglist" id="scTags">${s.shortcuts.map((e) => `<span class="tag">${esc((P.shortcuts || []).find((x) => x.entity_id === e)?.name || (S.dash?.shortcuts || []).find((x) => x.entity_id === e)?.name || e)}<button type="button" data-untag="${esc(e)}">✕</button></span>`).join("") || '<span class="muted">Aucun raccourci.</span>'}</div>
+      <div style="display:flex;gap:8px;margin-top:8px"><select id="scAdd" style="flex:1"><option value="">Ajouter un raccourci…</option>${(P.shortcuts || []).filter((x) => !s.shortcuts.includes(x.entity_id)).map((x) => `<option value="${esc(x.entity_id)}">${esc(x.name)}</option>`).join("")}</select></div></div>`;
+  if (S.stab === "privacy") html = `<p class="muted">Si une automatisation Home Assistant masque déjà vos caméras, laissez cette option désactivée.</p>
+      <div class="opts">${toggle("Vie privée automatique", "Masque les caméras choisies quand tous les occupants sont à la maison.", "privacy.auto", pv.auto)}${toggle("Veille de nuit", "La nuit (téléphones en charge, TV éteinte), les caméras se réactivent pour surveiller.", "privacy.night_watch", pv.night_watch)}</div>
+      ${multi("Caméras concernées", "privacy.cameras", pv.cameras, cams.map((c) => ({ entity_id: c.id, name: c.name })))}
+      ${multi("Charge des téléphones", "privacy.phones", pv.phones, P.phones)}
+      <div class="form">${fld("TV éteinte depuis au moins (minutes)", "privacy.tv_off_minutes", pv.tv_off_minutes, { type: "number" })}</div>`;
   if (S.stab === "storage") html = `<div class="form">
-      ${fld("Conserver l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
-      ${fld("Conserver les événements et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
+      ${fld("Garder l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
+      ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
       ${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>`;
-  body.innerHTML = `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;
+  body.innerHTML = banner + `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;
 }
 function setPath(o, path, v) { const k = path.split("."); let x = o; while (k.length > 1) { const p = k.shift(); x[p] = x[p] || {}; x = x[p]; } x[k[0]] = v; }
-const LISTS = new Set(["analysis.engines", "notify.services", "presence.people", "shortcuts", "privacy.phones", "ha.switches"]);
+const LISTS = new Set(["shortcuts", "ha.switches"]);
 const NUMS = new Set(["port", "analysis.images", "incident_gap_seconds", "clip_seconds", "retention_days", "incident_retention_days", "sd_alert_percent", "privacy.tv_off_minutes"]);
 function formData(f) {
   const out = {};
   $$("input,select,textarea", f).forEach((el) => {
-    if (!el.name || el.name.startsWith("privacy.cam.")) return;
+    if (!el.name || el.closest("[data-multi]") || (el.type === "radio" && !el.checked)) return;
     let v = el.type === "checkbox" ? el.checked : el.value;
     if (LISTS.has(el.name)) v = splitList(v); else if (NUMS.has(el.name)) v = Number(v);
     setPath(out, el.name, v);
   });
-  const pc = $$('[name^="privacy.cam."]', f); if (pc.length) setPath(out, "privacy.cameras", pc.filter((x) => x.checked).map((x) => x.name.slice(12)));
+  $$("[data-multi]", f).forEach((g) => setPath(out, g.dataset.multi, $$("input:checked", g).map((x) => x.value)));
   return out;
 }
+const list = (v) => (v || []).join(", ");
+const splitList = (v) => String(v || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+function applyMapping(f, m) {
+  ["prefix", "motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync"].forEach((k) => { f.elements["ha." + k].value = m[k] || ""; });
+  ["up", "down", "left", "right"].forEach((k) => { f.elements["ha.ptz." + k].value = (m.ptz || {})[k] || ""; });
+  f.elements["ha.switches"].value = (m.switches || []).join(", ");
+  const caps = $(".caps", f); if (caps) caps.innerHTML = capsHtml(m.prefix ? m : null);
+}
+async function saveCamera(f) { return api(`api/cameras/${encodeURIComponent(f.dataset.camform)}`, { method: "PUT", body: JSON.stringify(formData(f)) }); }
+async function testCamera(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Test en cours…"; }
+  try { const r = await post(`api/cameras/${encodeURIComponent(id)}/test`); SETUP.test[id] = { ok: true, msg: `Image reçue : ${String(r.codec).toUpperCase()} ${r.width}×${r.height}${r.sub ? ` · flux léger ${r.sub.width}×${r.sub.height}` : ""}` }; }
+  catch (er) { SETUP.test[id] = { ok: false, msg: er.message }; }
+  await refresh(); renderSettings();
+}
+$("#settingsBody").addEventListener("change", (e) => {
+  const f = e.target.closest("[data-camform]");
+  if (f && e.target.matches("[data-device]")) {
+    const d = (SETUP.devices || []).find((x) => x.id === e.target.value);
+    applyMapping(f, d ? d.mapping : { ptz: {}, switches: [] });
+    toast(d ? `${d.name} associée — pensez à enregistrer` : "Association retirée");
+  }
+  if (e.target.matches('input[type="radio"]')) $$(`input[name="${e.target.name}"]`).forEach((r) => r.closest(".radio").classList.toggle("on", r.checked));
+  if (e.target.id === "scAdd" && e.target.value) {
+    const h = $('input[name="shortcuts"]'); const cur = splitList(h.value); cur.push(e.target.value); h.value = cur.join(", ");
+    S.settings.shortcuts = cur; renderSettings();
+  }
+});
 $("#settingsBody").addEventListener("submit", async (e) => {
   e.preventDefault(); const f = e.target;
   try {
     if (f.id === "addCam") { const d = formData(f); await post("api/cameras", d); toast("Caméra ajoutée"); await refresh(); return renderSettings(); }
-    if (f.dataset.camform) { await api(`api/cameras/${encodeURIComponent(f.dataset.camform)}`, { method: "PUT", body: JSON.stringify(formData(f)) }); toast("Caméra enregistrée"); S.controls = {}; await refresh(); return renderSettings(); }
-    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); refresh(); }
+    if (f.dataset.camform) { await saveCamera(f); toast("Caméra enregistrée"); S.controls = {}; await refresh(); return testCamera(f.dataset.camform); }
+    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); refresh(); renderSettings(); }
   } catch (er) { toast(er.message); }
 });
 $("#settingsBody").addEventListener("click", async (e) => {
+  const un = e.target.closest("[data-untag]");
+  if (un) { S.settings.shortcuts = S.settings.shortcuts.filter((x) => x !== un.dataset.untag); return renderSettings(); }
+  if (e.target.closest("[data-autoconf]")) return autoConfigure(e.target.closest("[data-autoconf]"));
   const f = e.target.closest("[data-camform]"); if (!f) return;
   const id = f.dataset.camform;
-  if (e.target.closest("[data-discover]")) {
-    const prefix = f.elements["ha.prefix"].value.trim(); if (!prefix) return toast("Saisissez le préfixe des entités Imou");
-    try {
-      const r = await api("api/ha/discover?prefix=" + encodeURIComponent(prefix)); const m = r.mapping;
-      ["motion", "privacy", "presets", "night_vision", "storage", "status", "reboot", "time_sync"].forEach((k) => { if (m[k]) f.elements["ha." + k].value = m[k]; });
-      ["up", "down", "left", "right"].forEach((k) => { if (m.ptz[k]) f.elements["ha.ptz." + k].value = m.ptz[k]; });
-      f.elements["ha.switches"].value = m.switches.join(", ");
-      toast(`${r.entities.length} entités trouvées — vérifiez puis enregistrez`);
-    } catch (er) { toast(er.message); }
-  }
-  if (e.target.closest("[data-test]")) {
-    try { await api(`api/cameras/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(formData(f)) }); const r = await post(`api/cameras/${encodeURIComponent(id)}/test`); toast(`Connexion OK · ${String(r.codec).toUpperCase()} ${r.width}×${r.height}${r.sub ? ` · SD ${String(r.sub.codec).toUpperCase()} ${r.sub.width}×${r.sub.height}` : ""}`); await refresh(); renderSettings(); } catch (er) { toast(er.message); }
-  }
+  const tb = e.target.closest("[data-test]");
+  if (tb) { try { await saveCamera(f); } catch (er) { SETUP.test[id] = { ok: false, msg: er.message }; return renderSettings(); } return testCamera(id, tb); }
   const del = e.target.closest("[data-delcam]");
   if (del) armed(del, "Touchez encore : supprimer", async () => { try { await api(`api/cameras/${encodeURIComponent(id)}?confirm=true`, { method: "DELETE" }); toast("Caméra supprimée"); await refresh(); renderSettings(); } catch (er) { toast(er.message); } });
 });
+async function autoConfigure(btn) {
+  btn.disabled = true; btn.textContent = "Configuration…";
+  const done = [];
+  try {
+    const sug = await api("api/setup/suggest");
+    const cur = S.settings;
+    const fill = (a, b) => (a && a.length ? a : b);
+    const patch = {
+      analysis: { engines: fill(cur.analysis.engines.filter((e) => (SETUP.pickers?.engines || []).some((x) => x.entity_id === e)), sug.analysis.engines) },
+      presence: { people: fill(cur.presence.people, sug.presence.people), guest_entity: cur.presence.guest_entity || sug.presence.guest_entity, alarm_entity: cur.presence.alarm_entity || sug.presence.alarm_entity },
+      notify: { services: fill(cur.notify.services, sug.notify.services) },
+      tv: { media_player: cur.tv.media_player || sug.tv.media_player, remote: cur.tv.remote || sug.tv.remote },
+    };
+    S.settings = (await api("api/settings", { method: "PUT", body: JSON.stringify(patch) })).settings;
+    done.push("réglages de la maison et de l'IA");
+    for (const c of S.dash.cameras) {
+      const d = (SETUP.devices || []).find((x) => x.camera_guess === c.id);
+      if (!d || c.ha.prefix) continue;
+      const body = { name: c.name, location: c.location || "", ip: c.ip, port: c.port === 37777 ? 554 : c.port, username: c.username || "admin", password: "", rtsp_path: c.rtsp_path, sub_path: c.sub_path, enabled: c.enabled, auto_record: c.auto_record, preload_sd: c.preload_sd, color: c.color || "", decor: c.decor || "", ha: d.mapping };
+      await api(`api/cameras/${encodeURIComponent(c.id)}`, { method: "PUT", body: JSON.stringify(body) });
+      done.push(`${c.name} ↔ ${d.name}`);
+    }
+    toast("Configuré : " + done.join(", "));
+  } catch (er) { toast(er.message); }
+  S.controls = {}; await refresh(); await loadSettings();
+}
 
 // ---------------------------------------------------------------- en-tête, clavier, cycle de vie
 document.addEventListener("click", (e) => {
   const n = e.target.closest("[data-view]"); if (n && !n.closest(".tile")) go(n.dataset.view);
+  if (e.target.closest("[data-goto-settings]")) { S.stab = "cameras"; go("settings"); }
   const q = e.target.closest("[data-quality]"); if (q) { S.quality = q.dataset.quality; localStorage.setItem("sentinel.quality", S.quality); renderFilter(); for (const t of S.tiles.values()) t.q = null; updateLive(); }
   const f = e.target.closest("[data-filter]"); if (f) { S.filter = f.dataset.filter; S.focus = null; localStorage.setItem("sentinel.filter", S.filter); renderFilter(); renderLive(); }
 });

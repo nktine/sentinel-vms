@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=0.4.0">
+<link rel="stylesheet" href="assets/style.css?v=0.4.1">
 </head>
 <body>
 <div class="app" id="app">
@@ -37,6 +37,7 @@
     </header>
 
     <section id="view-live" class="view">
+      <div class="assist owner hidden" id="setupHint"><div><b>Terminez la configuration</b><span id="setupHintText"></span></div><button class="btn primary" data-goto-settings>Configurer</button></div>
       <div class="mosaic" id="mosaic"></div>
       <div class="block owner" id="recentBlock">
         <div class="block-head"><h2>Dernières détections</h2><button class="ghost" data-view="events">Tout voir <span>›</span></button></div>
@@ -88,9 +89,8 @@
 
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
-<datalist id="entityList"></datalist>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=0.4.0"></script>
+<script src="assets/app.js?v=0.4.1"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

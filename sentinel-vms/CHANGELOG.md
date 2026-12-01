@@ -1,5 +1,14 @@
 # Journal des modifications
 
+## 0.4.1
+- Connexion à Home Assistant corrigée : le jeton du Supervisor est relu dans l'environnement s6 (pilotage, détections, IA et vie privée étaient inactifs).
+- Réglages guidés en 3 étapes par caméra (connexion, pilotage, options), réglages avancés repliés, test de connexion affiché sur place.
+- Caméras Imou de Home Assistant proposées dans une liste : toutes les entités (orientation, positions, confidentialité, mouvement, vision nocturne, carte SD, heure, redémarrage, réglages) sont associées automatiquement, y compris depuis l'intégration locale.
+- Bouton « Tout configurer » : occupants, moteurs IA, téléphones, mode invités, TV et caméras remplis depuis Home Assistant.
+- Listes de choix (cases et menus) au lieu des identifiants à saisir ; modes d'analyse et de notification en cartes explicites.
+- Le direct n'attend plus indéfiniment : message clair (port 37777 au lieu de 554, mode confidentialité, caméra injoignable) et bouton Réglages ; le port 37777 est refusé avec une explication.
+- Bandeau « Terminez la configuration » dans la vue Direct tant qu'il reste une étape.
+
 ## 0.4.0
 - Direct premium : mosaïque Auto / HD / SD, HLS fMP4 sans transcodage (H.265 étiqueté hvc1, repli SD), une session HD par caméra, arrêt des flux inactifs, préchauffage SD.
 - Pilotage Imou via Home Assistant : PTZ, mode « Viser », positions enregistrées, interrupteurs Imou, vision nocturne, vie privée ; détection automatique des entités par préfixe.
