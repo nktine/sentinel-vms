@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.5.0 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 0.5.4 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -126,6 +126,8 @@ function haHass() {
   return null;
 }
 const haState = (e) => (e && haHass()?.states[e]) || null;
+/** Le navigateur décode-t-il le H.265 ? (souvent non sur PC Windows / Linux sans accélération) */
+const HEVC_OK = !!(window.MediaSource && ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.90", "hev1.1.6.L150.90"].some((x) => MediaSource.isTypeSupported(`video/mp4; codecs="${x}"`)));
 let rtcReady = null;
 function go2rtcReady() {
   if (!rtcReady) rtcReady = (async () => { if (!haHass()) return false; try { await import("/webrtc/webrtc-camera.js"); return !!customElements.get("webrtc-camera"); } catch { return false; } })();
@@ -219,22 +221,30 @@ async function startStream(t, c, q) {
   $(".q", t.el).textContent = q.toUpperCase();
   showState(t, '<div class="spinner"></div><span>Connexion…</span>');
   try {
-    const name = q === "sd" ? (c.go2rtc?.sd || c.go2rtc?.hd) : (c.go2rtc?.hd || c.go2rtc?.sd);
+    const useSd = q === "sd" || t.forceSd; // HD en H.265 illisible ici : on garde le flux léger
+    const name = useSd ? (c.go2rtc?.sd || c.go2rtc?.hd) : (c.go2rtc?.hd || c.go2rtc?.sd);
     if (name && await go2rtcReady()) {
       if (t.q !== q || !t.el.isConnected) return;
-      const hevc = /hevc|h265/.test((name === c.go2rtc?.hd ? c.codec : c.sub_codec) || "");
+      const hevc = /hevc|h265/.test((name === c.go2rtc?.hd ? c.codec : c.sub_codec) || "") || (t.transcode === "known");
+      const url = t.transcode ? `ffmpeg:${name}#video=h264` : name; // H.265 converti par go2rtc si le navigateur ne le lit pas
       const el = document.createElement("webrtc-camera");
-      el.setConfig({ url: name, mode: hevc ? "mse,hls" : "webrtc,mse,hls", ui: false, muted: true, background: true,
+      el.setConfig({ url, mode: hevc && !t.transcode ? "mse,hls" : "webrtc,mse,hls", ui: false, muted: true, background: true,
         style: "video{object-fit:contain;background:#000}.header,.mode,.status,.shortcuts{display:none!important}" });
       el.hass = haHass();
       const vid = $(".vid", t.el); vid.innerHTML = ""; vid.appendChild(el);
       t.rtc = el; t.video = el; applyZoom(t);
-      $(".q", t.el).textContent = q.toUpperCase() + " · TEMPS RÉEL";
+      $(".q", t.el).textContent = (t.forceSd && q === "hd" ? "SD" : q.toUpperCase()) + " · TEMPS RÉEL";
+      if (t.forceSd && q === "hd") $(".q", t.el).title = "Ce navigateur ne lit pas le H.265 de la HD : flux léger affiché";
       const t0 = Date.now();
       t.ka = setInterval(() => {
         const v = el.video;
         if (v && v.videoWidth && v.readyState >= 2) { hideState(t); }
-        else if (Date.now() - t0 > 12000 && !$(".state", t.el).classList.contains("hidden")) { clearInterval(t.ka); t.rtc = null; startHls(t, c, q); }
+        else if (Date.now() - t0 > (t.transcode ? 15000 : 7000) && !$(".state", t.el).classList.contains("hidden")) {
+          clearInterval(t.ka);
+          if (!HEVC_OK && !useSd && c.go2rtc?.sd && !t.forceSd) { el.remove(); t.rtc = null; t.forceSd = true; t.starting = false; toast(`${c.name} : HD en H.265 non lisible par ce navigateur, flux léger affiché`); return startStream(t, c, q); }
+          if (!t.transcode && !HEVC_OK) { el.remove(); t.rtc = null; t.transcode = true; t.starting = false; return startStream(t, c, q); }
+          el.remove(); t.rtc = null; startHls(t, c, q);
+        }
       }, 300);
       return;
     }
@@ -614,7 +624,7 @@ function renderTimeline() {
 async function remotePlay(when) {
   const v = $("#rVideo"); $("#rEmpty").classList.remove("hidden"); $("#rEmpty").textContent = "Recherche de l'enregistrement…";
   try {
-    const r = await post("api/replay/remote", { camera_id: S.replay.cam, at: new Date(when).toISOString(), source: S.replay.src });
+    const r = await post("api/replay/remote", { camera_id: S.replay.cam, at: new Date(when).toISOString(), source: S.replay.src, hevc: HEVC_OK });
     S.replay.remote = { start: new Date(r.start).getTime(), cam: S.replay.cam };
     if (S.replay.hls) { S.replay.hls.destroy(); S.replay.hls = null; }
     if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 30 }); S.replay.hls = h; h.loadSource(r.url); h.attachMedia(v); }

@@ -1,5 +1,8 @@
 # Journal des modifications
 
+## 0.5.4
+- Navigateurs sans H.265 (PC Windows / Linux) : la relecture de l'enregistreur prend d'abord le flux secondaire, sinon convertit en H.264 720p ; le direct HD en H.265 bascule sur le flux léger, et un flux léger en H.265 est converti par go2rtc.
+
 ## 0.5.3
 - Relecture de l'enregistreur Imou en H.265 (caméra 4K) : codec détecté avant la lecture et étiqueté pour le navigateur.
 - La relecture passe automatiquement sur l'enregistreur quand SENTINEL n'a pas d'archive ce jour-là.
