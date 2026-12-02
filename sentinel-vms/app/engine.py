@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import ha, store
+from . import ha, motion, storage, store
 
 log = logging.getLogger("sentinel.engine")
 
@@ -327,31 +327,58 @@ async def reap_live():
 
 
 # ---------------------------------------------------------------- enregistrement continu
-async def start_recording(c):
+async def start_recording(c, quiet=False):
     if not ffmpeg_ok():
         return
-    outdir = store.RECORDINGS / c["id"]
+    outdir = store.rec_root() / c["id"]
     outdir.mkdir(parents=True, exist_ok=True)
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", capture_url(c, hd=True),
-            "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment", "-segment_time", "300",
+            "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment",
+            "-segment_time", "60" if store.record_mode(c) == "motion" else "300",
             "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
             "-segment_format", "mp4", "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
             str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")]
     await start_process("record:" + c["id"], args)
-    store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
+    REC_MODE[c["id"]] = store.record_mode(c)
+    if not quiet:
+        store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
+
+
+REC_RETRY = {}  # caméra → {"fails", "next", "started"} : nouvelles tentatives espacées si la caméra ne répond pas
+REC_MODE = {}   # caméra → mode avec lequel l'enregistrement tourne (continu : segments de 5 min, mouvement : 1 min)
 
 
 async def reconcile_recordings():
+    now_m = time.monotonic()
     for c in store.cameras():
         key = "record:" + c["id"]
-        want = c["enabled"] and c["auto_record"] and store.configured(c) and not is_masked(c)
-        if want and not running(key):
+        mode = store.record_mode(c)
+        want = c["enabled"] and mode != "off" and store.configured(c) and not is_masked(c)
+        if want and running(key) and REC_MODE.get(c["id"]) not in (None, mode):
+            await stop_process(key)  # le mode a changé : on relance avec la bonne durée de segment
+        r = REC_RETRY.setdefault(c["id"], {"fails": 0, "next": 0.0, "started": 0.0})
+        if want and running(key):
+            if r["fails"] and now_m - r["started"] > 120:
+                r["fails"] = 0
+                store.event("recording_started", f"Enregistrement continu rétabli : {c['name']}", c["id"])
+            continue
+        if want:
+            if r["started"]:  # il tournait et s'est arrêté
+                r["fails"] = r["fails"] + 1 if now_m - r["started"] < 120 else 0
+                r["started"] = 0.0
+                r["next"] = now_m + (min(600, 15 * 2 ** min(r["fails"], 6)) if r["fails"] else 0)
+                if r["fails"] == 1:
+                    store.event("recording_stopped", f"Enregistrement interrompu : {c['name']} ne répond pas, nouvelles tentatives espacées (jusqu'à 10 min)", c["id"])
+            if now_m < r["next"]:
+                continue
             try:
-                await start_recording(c)
+                await start_recording(c, quiet=r["fails"] > 0)
+                r["started"] = now_m
             except Exception as exc:
                 log.warning("Recording start failed for %s: %s", c["id"], type(exc).__name__)
-        elif not want and key in PROCESSES:
+        elif key in PROCESSES:
             await stop_process(key)
+            REC_RETRY.pop(c["id"], None)
 
 
 # ---------------------------------------------------------------- captures et clips
@@ -579,12 +606,17 @@ async def notify(incident_id, ctx):
 
 
 # ---------------------------------------------------------------- détections
-async def handle_motion(c):
-    """Nouveau mouvement : regroupe dans l'incident en cours ou en ouvre un, capture, clip, IA, notification."""
+async def handle_motion(c, summary=None):
+    """Nouveau mouvement : regroupe dans l'incident en cours ou en ouvre un, capture, clip, IA, notification.
+    summary : texte de SENTINEL (détection intégrée : « Passage : Portail »…), sinon « Mouvement détecté »."""
     st = MOTION.setdefault(c["id"], {})
     if st.get("busy"):
         if st.get("incident"):
             store.update_incident(st["incident"], last_motion_at=store.now(), ended_at=store.now())
+            if summary and summary.startswith("Passage"):
+                inc = store.incident(st["incident"])
+                if inc and inc["analysis_state"] == "none":
+                    store.update_incident(st["incident"], summary=summary)
         return
     st["busy"] = True
     try:
@@ -598,7 +630,9 @@ async def handle_motion(c):
                 reuse = last[0]["id"]
         motion_ent = c["ha_map"].get("motion") or ""
         category = "personne" if any(w in motion_ent for w in ("human", "humain", "personne")) else "mouvement"
-        iid = reuse or store.create_incident(c["id"], category=category, summary="Mouvement détecté")
+        iid = reuse or store.create_incident(c["id"], category=category, summary=summary or "Mouvement détecté")
+        if reuse and summary and summary.startswith("Passage") and (store.incident(reuse) or {}).get("analysis_state") == "none":
+            store.update_incident(reuse, summary=summary)
         st["incident"] = iid
         store.update_incident(iid, last_motion_at=store.now(), ended_at=store.now())
         frames_task = asyncio.create_task(capture_frames(c, count=int(cfg["analysis"]["images"])))
@@ -634,6 +668,58 @@ async def manual_clip(c, seconds=30):
         store.add_media(iid, "clip", clip, duration=seconds)
     store.update_incident(iid, ended_at=store.now())
     return iid
+
+
+async def _detect_motion(c, summary):
+    if not is_masked(c) and c["enabled"]:
+        await handle_motion(c, summary)
+
+
+async def _detect_state(c, active):
+    """Publie l'état de la détection intégrée dans Home Assistant (binary_sensor.sentinel_<caméra>_mouvement),
+    pour s'en servir dans des automatisations. Sans effet si Home Assistant n'est pas joignable."""
+    if not ha.available():
+        return
+    ent = "binary_sensor.sentinel_" + re.sub(r"[^a-z0-9_]", "_", c["id"].lower()) + "_mouvement"
+    try:
+        await ha.request("POST", "/states/" + ent, {"state": "on" if active else "off", "attributes": {
+            "friendly_name": f"SENTINEL {c['name']} mouvement", "device_class": "motion"}})
+    except ha.HAError:
+        pass
+
+
+motion.ON_MOTION = _detect_motion
+motion.ON_STATE = _detect_state
+
+
+async def reconcile_detection():
+    wanted = {}
+    for c in store.cameras():
+        if c["enabled"] and store.configured(c) and store.detect_cfg(c)["enabled"] and not is_masked(c):
+            wanted[c["id"]] = capture_url(c, hd=False)
+    await motion.reconcile(wanted)
+
+
+FRAME_CACHE = {}  # caméra → (monotonic, octets jpeg)
+
+
+async def grab_frame(c):
+    """Une image JPEG de la caméra (pour dessiner les zones), gardée 20 s."""
+    hit = FRAME_CACHE.get(c["id"])
+    if hit and time.monotonic() - hit[0] < 20:
+        return hit[1]
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", *_source(c), "-an", "-frames:v", "1",
+            "-vf", "scale=960:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 15)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return None
+    if len(out) < 1000:
+        return None
+    FRAME_CACHE[c["id"]] = (time.monotonic(), out)
+    return out
 
 
 async def watch_motion():
@@ -793,14 +879,22 @@ async def slow_loop():
                 await night_reset()
             await reap_live()
             await reconcile_recordings()
+            await reconcile_detection()
+            if tick % 4 == 0:  # ~1 min
+                await asyncio.to_thread(storage.prune_motion, recording_start)
+            if tick % 8 == 2:  # ~2 min
+                asyncio.create_task(storage.remote_sync())
             if tick % 20 == 0:  # ~5 min
                 cfg = store.settings()
                 cutoff = time.time() - int(cfg["retention_days"]) * 86400
-                for f in store.RECORDINGS.rglob("*.mp4"):
+                for f in [f for root in {store.rec_root(), store.RECORDINGS} for f in root.rglob("*.mp4")]:
                     st = f.stat()
                     if st.st_mtime < cutoff or (st.st_size == 0 and st.st_mtime < time.time() - 600):
                         f.unlink(missing_ok=True)
                 store.purge_incidents(int(cfg["incident_retention_days"]))
+                for f in EXPORTS.glob("*.mp4") if EXPORTS.exists() else []:
+                    if f.stat().st_mtime < time.time() - 86400:
+                        f.unlink(missing_ok=True)
                 for f in (store.HA_MEDIA / "notifications").glob("*.jpg") if (store.HA_MEDIA / "notifications").exists() else []:
                     if f.stat().st_mtime < time.time() - 7 * 86400:
                         f.unlink(missing_ok=True)
@@ -816,6 +910,8 @@ async def slow_loop():
 
 
 async def shutdown():
+    for cid in list(motion.DETECTORS):
+        await motion.stop(cid)
     for key in list(PROCESSES):
         await stop_process(key)
 
@@ -840,9 +936,8 @@ def recording_start(path: Path):
 # ---------------------------------------------------------------- coffre-fort
 def archive_segments(camera_id):
     """Segments d'enregistrement continu d'une caméra : [(début, fin, chemin)] triés."""
-    folder = store.RECORDINGS / camera_id
     out = []
-    for f in sorted(folder.glob("*.mp4")) if folder.exists() else []:
+    for f in store.archive_files(camera_id):
         start = recording_start(f)
         if not start:
             continue
@@ -864,17 +959,18 @@ async def _vault_thumb(video, name, at=1.0):
     return thumb.name if thumb.exists() else ""
 
 
-async def vault_extract(c, start, end, title=""):
-    """Copie une plage de l'enregistrement continu (archives SENTINEL) dans le coffre-fort, sans réencodage."""
+async def extract_range(c, start, end, folder, prefix=""):
+    """Copie une plage de l'enregistrement (archives SENTINEL) dans un MP4, sans réencodage.
+    Renvoie (fichier, début réel, fin réelle, durée)."""
     a, b = start.timestamp(), end.timestamp()
     segs = [s for s in archive_segments(c["id"]) if s[1] > a and s[0] < b]
     if not segs:
-        raise RuntimeError("Aucune archive SENTINEL sur cette plage : rien à mettre au coffre-fort.")
-    store.VAULT.mkdir(parents=True, exist_ok=True)
+        raise RuntimeError("Aucune archive SENTINEL sur cette plage.")
+    folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.fromtimestamp(max(a, segs[0][0])).strftime("%Y%m%d_%H%M%S")
-    base = f"{c['id']}_{stamp}_{int(time.time()) % 100000}"
-    target = store.VAULT / f"{base}.mp4"
-    listing = store.VAULT / f"{base}.txt"
+    base = f"{prefix}{c['id']}_{stamp}_{int(time.time()) % 100000}"
+    target = folder / f"{base}.mp4"
+    listing = folder / f"{base}.txt"
     listing.write_text("".join(f"file '{s[2].as_posix()}'\n" for s in segs))
     offset = max(0.0, a - segs[0][0])
     length = min(b, segs[-1][1]) - max(a, segs[0][0])
@@ -884,23 +980,39 @@ async def vault_extract(c, start, end, title=""):
     if (c.get("codec") or "") in ("hevc", "h265"):
         args[-2:-2] = ["-tag:v", "hvc1"]
     try:
-        rc, _, err = await run(args, timeout=180, with_err=True)
+        rc, _, err = await run(args, timeout=300, with_err=True)
     except asyncio.TimeoutError:
         rc, err = 1, b"timeout"
     finally:
         listing.unlink(missing_ok=True)
     if rc != 0 or not target.exists() or target.stat().st_size < 10000:
         target.unlink(missing_ok=True)
-        log.warning("vault extract failed %s: %s", c["id"], _clean(err.decode("utf-8", "replace"))[-300:])
+        log.warning("extract failed %s: %s", c["id"], _clean(err.decode("utf-8", "replace"))[-300:])
         raise RuntimeError("Extraction impossible depuis les archives.")
-    thumb = await _vault_thumb(target, f"{base}.jpg")
     real_start = datetime.fromtimestamp(max(a, segs[0][0]), local_tz())
     real_end = datetime.fromtimestamp(min(b, segs[-1][1]), local_tz())
+    return target, real_start, real_end, length
+
+
+async def vault_extract(c, start, end, title=""):
+    """Copie une plage de l'enregistrement continu dans le coffre-fort, sans réencodage."""
+    target, real_start, real_end, length = await extract_range(c, start, end, store.VAULT)
+    thumb = await _vault_thumb(target, target.stem + ".jpg")
     iid = store.add_vault(c["id"], target.name, "extrait", title or f"{c['name']} · {real_start.strftime('%d/%m %H:%M')}",
                           thumb=thumb, started_at=real_start.isoformat(timespec="seconds"),
                           ended_at=real_end.isoformat(timespec="seconds"), duration=length)
     store.event("vault_added", f"Coffre-fort : extrait de {int(length)} s ({c['name']})", c["id"])
     return iid
+
+
+EXPORTS = store.DATA / "exports"
+
+
+async def export_range(c, start, end):
+    """Export MP4 téléchargeable (gardé 24 h)."""
+    target, real_start, real_end, length = await extract_range(c, start, end, EXPORTS)
+    store.event("export", f"Export de {int(length)} s : {c['name']}", c["id"])
+    return target, real_start, length
 
 
 def vault_from_incident(incident, title=""):

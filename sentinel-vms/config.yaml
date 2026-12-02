@@ -1,5 +1,5 @@
 name: "SENTINEL VMS"
-version: "0.9.2"
+version: "1.0.0"
 slug: "sentinel_vms"
 description: "VMS autonome résidentiel avec vidéo locale, stockage et interface web"
 url: "https://github.com/nktine/sentinel-vms"
@@ -13,11 +13,21 @@ ingress: true
 ingress_port: 8099
 ingress_stream: true
 homeassistant_api: true
+hassio_api: true
 map:
   - type: media
     read_only: false
   - type: homeassistant_config
     read_only: false
+backup_exclude:
+  - "recordings"
+  - "recordings/*"
+  - "*/recordings/*"
+  - "live"
+  - "live/*"
+  - "*/live/*"
+  - "exports/*"
+  - "*/exports/*"
 panel_icon: mdi:cctv
 panel_title: SENTINEL
 panel_admin: false

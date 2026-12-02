@@ -1,13 +1,13 @@
 # SENTINEL VMS
 
-Vidéosurveillance professionnelle dans Home Assistant : direct instantané, relecture à la seconde, détections analysées par IA, coffre-fort vidéo, sur PC, tablette et téléphone.
+Vidéosurveillance professionnelle dans Home Assistant : direct instantané, relecture synchronisée, détection avec zones et lignes de passage, analyse IA, coffre-fort vidéo, copie S3 / SFTP, sur PC, tablette et téléphone.
 
 Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 
 ## Prérequis
 
 - **Home Assistant OS ou Supervised**, machine aarch64 (Raspberry Pi 5 conseillé) ou amd64.
-- Caméras accessibles en **RTSP** sur le réseau local.
+- Caméras de toutes marques accessibles en **RTSP** sur le réseau local (**ONVIF** conseillé pour l'ajout automatique).
 - **SSD** recommandé pour l'enregistrement continu (environ 21 Go par jour et par caméra à 2 Mbit/s).
 - Recommandé :
   - l'intégration de la caméra (**Imou** ou **Reolink**), pour l'orientation, la confidentialité, les détections, la sirène et la maintenance ;
@@ -19,10 +19,32 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 ## Premier démarrage
 
 1. Démarrez l'application, puis ouvrez **SENTINEL** dans la barre latérale.
-2. **Réglages → Caméras → ✦ Tout configurer** : SENTINEL associe chaque caméra à son appareil Home Assistant et reprend ce qui existe déjà (personnes, mode invités, alarme, téléphones, moteurs IA, flux go2rtc).
-3. Pour chaque caméra, vérifiez l'adresse IP et le mot de passe, puis touchez **Tester la connexion**.
-4. Activez l'**enregistrement continu** des caméras à archiver.
-5. Réglez **Détection et IA**, puis **Stockage** (durées de conservation, code du coffre-fort).
+2. **Réglages → Caméras → ⌕ Rechercher** : SENTINEL trouve les caméras du réseau ; saisissez leur mot de passe et touchez **Ajouter** (les adresses des flux sont lues par ONVIF).
+3. **✦ Tout configurer** : SENTINEL associe chaque caméra à son appareil Home Assistant et reprend ce qui existe déjà (personnes, mode invités, alarme, téléphones, moteurs IA, flux go2rtc).
+4. Pour chaque caméra, vérifiez l'adresse IP et le mot de passe, puis touchez **Tester la connexion**.
+5. Choisissez l'**enregistrement** : continu, sur mouvement ou désactivé.
+6. Facultatif : **Zones et lignes** pour la détection intégrée (zones surveillées, masques, lignes de passage).
+7. Réglez **Détection et IA**, puis **Stockage** (durées de conservation, code du coffre-fort).
+
+## Détection intégrée
+
+Réglages → Caméras → **✎ Zones et lignes** : SENTINEL analyse lui-même l'image (5 images/s en basse définition), sans capteur.
+- **Zone** : seule cette partie est surveillée. **Masque** : partie ignorée. **Ligne** : un incident « Passage » quand quelque chose la franchit.
+- Cliquez pour poser les points, puis « Terminer la forme » (ou cliquez sur le premier point). Une ligne se pose en deux clics.
+- Réglez la sensibilité avec la jauge d'activité en direct. L'état est publié dans `binary_sensor.sentinel_<caméra>_mouvement`.
+
+## Stockage et copie distante
+
+Réglages → **Stockage** :
+- dossier des enregistrements dans `/media` : disque de Home Assistant ou **NAS** ajouté dans Paramètres → Système → Stockage → Ajouter un stockage réseau (usage « Média ») ;
+- secondes gardées avant et après chaque mouvement (caméras « sur mouvement ») ;
+- **copie distante S3** (`https://s3.<région>.amazonaws.com/<bucket>/<dossier>`, ou l'adresse de Backblaze, Wasabi, MinIO…) ou **SFTP** (`sftp://nas.local/volume1/sentinel`) : détections et coffre-fort, ou tout ; boutons **Tester** et **Copier maintenant**.
+
+## Affichage
+
+- **Mur** (ou touche W) dans Direct : toutes les caméras en plein écran avec l'heure.
+- Bouton en bas de la barre latérale : thème **sombre**, **clair** ou **automatique**.
+- Relecture : **⧉** (ou M) affiche les autres caméras synchronisées ; **⬇** exporte un passage en MP4.
 
 ## Automatisations
 
@@ -30,7 +52,7 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 
 ## Carte pour le tableau de bord
 
-1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=0.9.2` (Module JavaScript).
+1. **Paramètres → Tableaux de bord → ⋮ → Ressources** : ajoutez `/local/sentinel/sentinel-vms-card.js?v=1.0.0` (Module JavaScript).
 2. **Modifier le tableau de bord → Ajouter une carte → SENTINEL VMS** : choisissez **Carte** (direct, détections, raccourcis) ou **Application complète**.
 
 ## Coffre-fort
@@ -44,15 +66,17 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 
 | Données | Emplacement | Conservation |
 |---|---|---|
-| Enregistrement continu | `/data/recordings` | 1 à 90 jours |
+| Enregistrement | `/data/recordings`, ou un dossier de `/media` (disque, NAS) | 1 à 90 jours |
+| Copie distante | S3 ou SFTP | 1 à 365 jours |
 | Détections | `/data/events` | 1 à 365 jours |
 | Coffre-fort | `/data/vault` | jusqu'à suppression manuelle |
 
-Les sauvegardes de Home Assistant incluent ces données si l'application fait partie de la sauvegarde.
+Les sauvegardes de Home Assistant incluent les détections, le coffre-fort et les réglages ; les enregistrements, flux et exports en sont exclus (trop volumineux).
 
 ## Dépannage
 
 - **Le direct met quelques secondes à apparaître** : choisissez les flux go2rtc de la caméra (Réglages → Caméras, étape 2).
 - **« Enregistrement continu : Arrêté »** : la caméra est en vie privée ou l'option n'est pas activée.
 - **Pas d'image HD sur PC** : le flux HD est sans doute en H.265 ; SENTINEL affiche alors le flux léger.
+- **La recherche ne trouve pas une caméra** : indiquez le réseau (ex. `192.168.1.0/24`) ; vérifiez que l'ONVIF est activé dans l'appli de la caméra, ou ajoutez-la à la main.
 - **Pas d'analyse IA** : vérifiez qu'une entité `ai_task` est choisie dans Réglages → Détection et IA.

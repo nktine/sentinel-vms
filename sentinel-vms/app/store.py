@@ -34,14 +34,12 @@ def is_reolink(c):
     path = f"{c.get('rtsp_path') or ''} {c.get('sub_path') or ''}".lower()
     return "preview_" in path or (c.get("ha_map") or {}).get("brand") == "reolink"
 
-DEFAULT_CAMERAS = [
-    ("rex3d", "IMOU Rex 3D", "Intérieur"),
-    ("cruiser2", "IMOU Cruiser 2", "Extérieur"),
-]
+DEFAULT_CAMERAS = []  # aucune caméra imposée : chacun ajoute les siennes (Réglages → Caméras)
+LEGACY_CAMERA_IDS = {"rex3d", "cruiser2"}  # identifiants des toutes premières versions (migration)
 
 # Correspondance caméra → entités Home Assistant (intégration Imou). Toutes les clés sont facultatives.
 DEFAULT_HA = {
-    "prefix": "",          # préfixe des entités, ex. « salon_rex_3d » ou « salon_cam_salon »
+    "prefix": "",          # préfixe des entités de la caméra dans Home Assistant, ex. « camera_entree »
     "brand": "",           # imou | reolink
     "motion": "",          # binary_sensor de mouvement / détection humaine
     "privacy": "",         # switch du mode vie privée (on = image masquée)
@@ -67,12 +65,12 @@ DEFAULT_SETTINGS = {
     "sd_alert_percent": 85,
     "analysis": {
         "mode": "absence_or_night",  # always | absence_or_night | off
-        "engines": ["ai_task.claude_ai_task", "ai_task.google_ai_task"],
+        "engines": [],               # choisis dans Réglages → Détection et IA (ou par « Tout configurer »)
         "images": 3,
     },
     "presence": {"people": [], "guest_entity": "", "alarm_entity": ""},
     "notify": {"services": [], "mode": "absence_night_alert"},  # always | absence_night_alert | off
-    "tv": {"media_player": "", "remote": "", "command": "TV_INPUT_HDMI_3", "source_match": "HDMI 3"},
+    "tv": {"media_player": "", "remote": "", "command": "", "source_match": ""},
     "shortcuts": [],
     # go2rtc de Home Assistant : direct instantané (WebRTC) et une seule connexion à chaque caméra
     "go2rtc": {"rtsp_base": "rtsp://homeassistant:8554/", "restream": True},
@@ -91,6 +89,15 @@ DEFAULT_SETTINGS = {
     "automations": {"detection": True, "night_reset": False},
     # mode vigilance : à la maison, caméras actives, analyse et notification à chaque détection
     "vigilance": False,
+    "theme": "dark",                # dark | light | auto
+    # stockage : dossier des enregistrements et copie distante (S3, SFTP)
+    "storage": {
+        "path": "",                 # "" = disque de SENTINEL ; sinon un dossier sous /media (partage réseau monté par Home Assistant)
+        "motion_pre": 10,           # enregistrement sur mouvement : secondes gardées avant
+        "motion_post": 30,          #   et après chaque détection
+        "remote": {"type": "none", "url": "", "username": "", "password": "", "region": "us-east-1",
+                   "what": "events", "retention_days": 30},
+    },
 }
 
 
@@ -143,6 +150,8 @@ def init():
             ("go2rtc_hd", "TEXT DEFAULT ''"),
             ("go2rtc_sd", "TEXT DEFAULT ''"),
             ("nvr_channel", "INTEGER DEFAULT 0"),
+            ("record_mode", "TEXT DEFAULT ''"),      # continuous | motion | off ('' = d'après auto_record)
+            ("detect", "TEXT DEFAULT '{}'"),         # détection SENTINEL : zones, masques, lignes, sensibilité
         ):
             if name not in cols:
                 con.execute(f"ALTER TABLE cameras ADD COLUMN {name} {ddl}")
@@ -162,6 +171,8 @@ def init():
             id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER NOT NULL, kind TEXT NOT NULL,
             file TEXT NOT NULL, created_at TEXT NOT NULL, duration REAL DEFAULT 0)""")
         con.execute("CREATE INDEX IF NOT EXISTS media_incident ON incident_media(incident_id)")
+        con.execute("""CREATE TABLE IF NOT EXISTS uploads(
+            file TEXT PRIMARY KEY, remote TEXT NOT NULL, kind TEXT DEFAULT 'segment', uploaded_at TEXT NOT NULL)""")
         con.execute("""CREATE TABLE IF NOT EXISTS vault(
             id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT, title TEXT DEFAULT '', note TEXT DEFAULT '',
             kind TEXT DEFAULT 'extrait', file TEXT NOT NULL, thumb TEXT DEFAULT '', started_at TEXT, ended_at TEXT,
@@ -204,7 +215,7 @@ def _migrate_legacy_json():
         old = json.loads(legacy.read_text())
         with db() as con:
             for cam in old.get("cameras", []):
-                if cam.get("id") in {x[0] for x in DEFAULT_CAMERAS}:
+                if cam.get("id") in LEGACY_CAMERA_IDS:
                     con.execute("""UPDATE cameras SET name=?,location=?,ip=?,username=?,password=?,enabled=?,updated_at=?
                         WHERE id=?""", (cam.get("name", ""), cam.get("location", ""), cam.get("ip", ""),
                                         cam.get("username", ""), cam.get("password", ""),
@@ -265,7 +276,7 @@ def configured(c):
 def update_camera(camera_id, fields):
     allowed = {"name", "location", "ip", "port", "username", "password", "rtsp_path", "sub_path", "enabled",
                "auto_record", "ha", "color", "decor", "preload_sd", "codec", "sub_codec", "privacy_local", "sort",
-               "go2rtc_hd", "go2rtc_sd", "nvr_channel"}
+               "go2rtc_hd", "go2rtc_sd", "nvr_channel", "record_mode", "detect"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return
@@ -483,3 +494,111 @@ def check_vault_pin(pin):
     salt, _, digest = stored.partition("$")
     test = hashlib.pbkdf2_hmac("sha256", str(pin or "").encode(), salt.encode(), 120000).hex()
     return hmac.compare_digest(test, digest)
+
+
+# ---------- emplacement des enregistrements ----------
+_ROOT = {"path": None, "at": 0.0}
+
+
+def rec_root():
+    """Dossier des enregistrements continus : le disque de SENTINEL, ou un dossier sous /media (partage réseau
+    ajouté dans Home Assistant → Paramètres → Système → Stockage, usage « Média »). Repli sur le disque local
+    si le dossier n'est pas disponible (NAS éteint…)."""
+    import time as _t
+    if _ROOT["path"] is not None and _t.monotonic() - _ROOT["at"] < 30:
+        return _ROOT["path"]
+    want = (settings().get("storage") or {}).get("path") or ""
+    root = RECORDINGS
+    if want:
+        p = Path(want)
+        try:
+            if p.resolve().is_relative_to(Path("/media").resolve()):
+                p.mkdir(parents=True, exist_ok=True)
+                test = p / ".sentinel_write_test"
+                test.write_text("ok")
+                test.unlink()
+                root = p
+        except OSError:
+            log.warning("Dossier d'enregistrement indisponible (%s) : repli sur le disque de SENTINEL", want)
+    _ROOT.update(path=root, at=_t.monotonic())
+    return root
+
+
+def reset_root():
+    _ROOT["path"] = None
+
+
+def record_mode(c):
+    m = (c.get("record_mode") or "").strip()
+    if m in ("continuous", "motion", "off"):
+        return m
+    return "continuous" if c.get("auto_record") else "off"
+
+
+def detect_cfg(c):
+    try:
+        d = json.loads(c.get("detect") or "{}")
+    except ValueError:
+        d = {}
+    base = {"enabled": False, "sensitivity": 50, "min_area": 2, "zones": [], "masks": [], "lines": []}
+    base.update({k: v for k, v in d.items() if k in base})
+    return base
+
+
+def uploaded(file):
+    with db() as con:
+        return con.execute("SELECT remote FROM uploads WHERE file=?", (file,)).fetchone() is not None
+
+
+def mark_uploaded(file, remote, kind="segment"):
+    with db() as con:
+        con.execute("INSERT OR REPLACE INTO uploads(file,remote,kind,uploaded_at) VALUES(?,?,?,?)", (file, remote, kind, now()))
+
+
+def uploads_older_than(days):
+    cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - days * 86400, timezone.utc).isoformat(timespec="seconds")
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM uploads WHERE uploaded_at<?", (cutoff,))]
+
+
+def forget_upload(file):
+    with db() as con:
+        con.execute("DELETE FROM uploads WHERE file=?", (file,))
+
+
+def upload_stats():
+    with db() as con:
+        r = con.execute("SELECT COUNT(*) n, MAX(uploaded_at) last FROM uploads").fetchone()
+    return {"count": r["n"], "last": r["last"]}
+
+
+def rec_roots():
+    """Dossier actuel des enregistrements, puis l'ancien emplacement (archives d'avant un changement de dossier)."""
+    out = [rec_root()]
+    if RECORDINGS not in out:
+        out.append(RECORDINGS)
+    return out
+
+
+def archive_files(camera_id):
+    """Fichiers d'enregistrement d'une caméra, tous emplacements confondus, par ordre chronologique."""
+    seen, files = set(), []
+    for root in rec_roots():
+        folder = root / camera_id
+        if folder.is_dir():
+            for f in folder.glob("*.mp4"):
+                if f.name not in seen:
+                    seen.add(f.name)
+                    files.append(f)
+    return sorted(files, key=lambda f: f.name)
+
+
+def find_archive(camera_id, filename):
+    if Path(filename).name != filename or not filename.endswith(".mp4"):
+        return None
+    for root in rec_roots():
+        folder = (root / camera_id).resolve()
+        target = (folder / filename).resolve()
+        if target.parent == folder and target.is_file():
+            return target
+    return None

@@ -1,5 +1,23 @@
 # Journal des modifications
 
+## 1.0.0 — Version complète
+- **Recherche des caméras sur le réseau** (Réglages → Caméras → Rechercher) : caméras ONVIF (marque, modèle) et RTSP ; ajout en quelques clics, adresses des flux lues par ONVIF ou d'après la marque (Reolink, Imou, Dahua, Hikvision, Tapo, Axis, Uniview, Amcrest, Foscam, EZVIZ), image vérifiée.
+- **Détection de mouvement intégrée**, sans capteur : zones surveillées, masques de confidentialité, lignes de passage (un sens ou les deux), sensibilité et surface minimale, éditeur sur l'image avec jauge d'activité. État publié dans Home Assistant (`binary_sensor.sentinel_<caméra>_mouvement`).
+- **Enregistrement sur mouvement** par caméra (en plus du continu), secondes gardées avant et après chaque détection.
+- **Stockage** : dossier des enregistrements dans `/media` (disque ou NAS ajouté dans Home Assistant), **copie distante S3 ou SFTP** (détections et coffre-fort, ou tout) avec test et copie immédiate.
+- **Export MP4** d'un passage depuis la Relecture (⬇), sans perte de qualité.
+- **Relecture synchronisée** (⧉ ou touche M) : les autres caméras suivent en vignettes à la même seconde.
+- **Mur d'écrans** (« Mur » ou touche W) : toutes les caméras en plein écran avec l'heure.
+- **Thème clair**, sombre ou automatique.
+- Licence **Apache 2.0** ; bouton « Buy me a coffee » sur la page du projet.
+- Les enregistrements, flux et exports sont exclus des sauvegardes Home Assistant.
+
+## 0.9.3 — Prêt à partager
+- Plus aucune caméra imposée à l'installation : une installation neuve démarre vide, avec un bouton « Ajouter une caméra ».
+- Plus de réglages par défaut propres à une installation (moteurs IA, entrée de la TV) : tout est choisi dans les Réglages ou par « Tout configurer ».
+- Textes et exemples rendus génériques.
+- Enregistrement continu : si une caméra ne répond plus, les nouvelles tentatives s'espacent (jusqu'à 10 min) au lieu de reprendre toutes les 15 s ; un seul message dans le journal, puis « rétabli » au retour de la caméra.
+
 ## 0.9.2
 - **Mode vigilance** : à la maison mais en alerte. Les caméras restent actives même quand vous êtes là, chaque détection est analysée par l'IA et notifiée. Bouton « Vigilance » dans Direct (avec bandeau tant qu'il est actif) et réglage dans Réglages → Automatisations.
 - **Vie privée** : un changement fait à la main (interrupteur « Confidentialité », appli de la caméra) est respecté jusqu'au prochain changement de situation, au lieu d'être annulé dans les 15 secondes.
@@ -60,7 +78,7 @@
 - Relecture carte SD / enregistreur : plusieurs formats d'URL Dahua essayés, délai réseau borné, et message précis (identifiants refusés, port injoignable, aucun enregistrement sur cette voie, relecture non proposée) au lieu d'une erreur générique ; erreur détaillée dans le journal technique (sans mot de passe).
 
 ## 0.5.0 — NVR professionnel
-- Direct quasi instantané : quand SENTINEL est ouvert dans Home Assistant, la vidéo passe par go2rtc (WebRTC, MSE pour le H.265), comme la vue vidéo FariCasa. Repli HLS automatique.
+- Direct quasi instantané : quand SENTINEL est ouvert dans Home Assistant, la vidéo passe par go2rtc (WebRTC, MSE pour le H.265). Repli HLS automatique.
 - Dock de contrôle toujours visible pour la caméra sélectionnée : joystick PTZ (maintien = déplacement continu), mode Viser, zoom, positions, contrôles rapides (confidentialité, lumière, détection personne / mouvement, suivi auto, sirène), vision nocturne, actions et réglages supplémentaires.
 - Commandes envoyées directement par Home Assistant (réaction immédiate), états rafraîchis chaque seconde.
 - Mosaïque / caméra seule (double-clic), sélection de caméra, raccourcis clavier conservés.

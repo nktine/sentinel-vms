@@ -1,4 +1,4 @@
-/* SENTINEL VMS 0.9.2 – interface web (direct, événements, relecture, maintenance, réglages). */
+/* SENTINEL VMS 1.0.0 – interface web (direct, événements, relecture, maintenance, réglages). */
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -28,7 +28,7 @@ const ICON = {
 
 const S = {
   view: "live", quality: localStorage.getItem("sentinel.quality") || "auto", filter: localStorage.getItem("sentinel.filter") || "all",
-  sel: localStorage.getItem("sentinel.sel") || null, solo: !!localStorage.getItem("sentinel.solo"), dash: null, tiles: new Map(), controls: {}, events: [], lb: -1, lbMode: "image", lbImg: 0,
+  sel: localStorage.getItem("sentinel.sel") || null, solo: !!localStorage.getItem("sentinel.solo"), wall: !!localStorage.getItem("sentinel.wall"), dash: null, tiles: new Map(), controls: {}, events: [], lb: -1, lbMode: "image", lbImg: 0,
   settings: null, stab: "cameras", replay: { cam: "", day: "", data: null, seg: -1, speed: 1, view: null }, guest: false,
 };
 
@@ -40,7 +40,7 @@ const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const hms = (d) => `${hm(d)}:${pad(d.getSeconds())}`;
 function ago(t) { const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000); if (s < 60) return "à l'instant"; if (s < 3600) return `il y a ${Math.round(s / 60)} min`; if (s < 86400) return `il y a ${Math.round(s / 3600)} h`; return `il y a ${Math.round(s / 86400)} j`; }
 function dur(a, b) { const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${pad(s % 60)}`; }
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2800); }
+function toast(msg, ms = 2800) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms); }
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
   let d = {}; try { d = await r.json(); } catch { /* vide */ }
@@ -74,7 +74,7 @@ function go(view) {
   $("#qualitySeg").classList.toggle("hidden", view !== "live");
   $("#layoutSeg").classList.toggle("hidden", view !== "live");
   $("#camFilter").classList.toggle("hidden", view !== "live");
-  if (view !== "live") stopAllStreams(); else renderLive();
+  if (view !== "live") { stopAllStreams(); document.body.classList.remove("wall"); $("#wallBar").classList.add("hidden"); } else renderLive();
   if (view !== "replay" && S.replay.data) { stopReverse(); $("#rVideo").pause(); if (S.replay.remote) post(`api/replay/remote/stop?camera_id=${encodeURIComponent(S.replay.cam)}`).catch(() => {}); clearInterval(S.replay.ka); }
   if (view === "events") loadEvents();
   if (view === "replay") openReplay();
@@ -94,6 +94,7 @@ async function refresh() {
     $("#guestPill").classList.toggle("hidden", !d.guest);
     $("#haDot").classList.toggle("on", d.home_assistant);
     $("#version").textContent = d.version;
+    if (first && d.theme && !localStorage.getItem("sentinel.theme")) applyTheme(d.theme);
     $("#tvBtn").classList.add("hidden");
     $("#vigBtn").classList.toggle("on", !!d.vigilance); $("#vigBar").classList.toggle("hidden", !d.vigilance);
     renderFilter();
@@ -118,6 +119,7 @@ function renderFilter() {
 
 function shownCams() {
   const cams = S.dash?.cameras || [];
+  if (S.wall) return S.filter === "all" ? cams : cams.filter((c) => c.id === S.filter);
   if (S.solo && S.sel && cams.find((c) => c.id === S.sel)) return cams.filter((c) => c.id === S.sel);
   return S.filter === "all" ? cams : cams.filter((c) => c.id === S.filter);
 }
@@ -171,10 +173,12 @@ function renderLive() {
   const box = $("#mosaic");
   for (const [id, t] of S.tiles) if (!cams.find((c) => c.id === id)) { destroyTile(t); S.tiles.delete(id); }
   box.className = "mosaic" + (single ? " single" : "");
-  if (!cams.length) { box.innerHTML = '<div class="empty">Aucune caméra. Ajoutez-en une dans Réglages.</div>'; renderDock(); return; }
+  document.body.classList.toggle("wall", !!S.wall && S.view === "live"); $("#wallBar").classList.toggle("hidden", !(S.wall && S.view === "live"));
+  if (S.wall) { const n = Math.max(1, cams.length); const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4; box.style.setProperty("--cols", cols); box.style.setProperty("--rows", Math.ceil(n / cols)); }
+  if (!cams.length) { box.innerHTML = `<div class="empty"><b style="color:var(--text);font-size:15px">Aucune caméra pour l'instant</b><br><span>Ajoutez vos caméras (Imou, Reolink ou toute caméra RTSP) : SENTINEL reprend ce qui existe déjà dans Home Assistant.</span><br><br>${S.guest ? "" : '<button class="btn primary" data-goto-settings>Ajouter une caméra</button>'}</div>`; renderDock(); return; }
   [...box.children].forEach((ch) => { if (!ch.classList.contains("tile")) ch.remove(); });
   cams.forEach((c) => { let t = S.tiles.get(c.id); if (!t) { t = buildTile(c); S.tiles.set(c.id, t); } box.appendChild(t.el); t.single = single; syncTile(t, c); });
-  $$("#layoutSeg button").forEach((b) => b.classList.toggle("on", (b.dataset.layout === "solo") === !!S.solo));
+  $$("#layoutSeg button").forEach((b) => b.classList.toggle("on", b.dataset.layout === (S.wall ? "wall" : S.solo ? "solo" : "grid")));
   renderDock(true);
 }
 
@@ -636,6 +640,7 @@ async function openReplay() {
   if (!R().view) R().view = { s: dayStart().getTime(), e: dayStart().getTime() + 864e5 };
   renderSrc(); renderSpeed(); renderZoom();
   await loadReplay();
+  if (R().sync) syncLoad();
   if (R().at) { const at = R().at; R().at = null; centerOn(at.getTime()); seekTo(at); }
 }
 function renderSrc() { $("#rSrc").innerHTML = Object.entries(SRC).map(([k, l]) => `<button data-src="${k}" class="${R().src === k ? "on" : ""}">${l}</button>`).join(""); }
@@ -806,12 +811,49 @@ $("#transport").addEventListener("click", (e) => {
   if (a === "prevEvt") jumpEvent(-1); if (a === "nextEvt") jumpEvent(1);
   if (a === "shot") saveFrame();
   if (a === "full") toggleFull($("#rStage"));
+  if (a === "sync") return toggleSync();
   if (a === "vault") return vaultDialog();
-  if (a === "dl") {
-    const s = R().data?.segments[R().seg];
-    if (R().remote || !s) return toast("Le téléchargement concerne les archives SENTINEL");
-    const l = document.createElement("a"); l.href = s.url; l.download = `${R().cam}_${s.name}`; l.click();
-  }
+  if (a === "dl") return vaultDialog(true);
+});
+// ---------------------------------------------------------------- relecture synchronisée (autres caméras en vignettes)
+const SY = { cams: [], data: {}, timer: null };
+async function toggleSync(force) {
+  const on = force ?? !R().sync;
+  R().sync = on; $('[data-t="sync"]').classList.toggle("on", on); $("#rSync").classList.toggle("hidden", !on); $("#rStage").classList.toggle("synced", on);
+  clearInterval(SY.timer); SY.timer = null;
+  if (!on) { $("#rSync").innerHTML = ""; return; }
+  if (R().src !== "local") toast("Synchronisation : archives SENTINEL uniquement");
+  await syncLoad();
+  SY.timer = setInterval(syncTick, 400);
+}
+async function syncLoad() {
+  SY.cams = (S.dash?.cameras || []).filter((c) => c.id !== R().cam).slice(0, 4);
+  const day = R().day;
+  $("#rSync").innerHTML = SY.cams.length ? SY.cams.map((c) => `<button class="sv" data-sv="${esc(c.id)}" title="Afficher ${esc(c.name)} en grand"><video muted playsinline preload="auto"></video><span class="svname" style="--c:${camColor(c)}"><i></i>${esc(c.name)}</span><span class="svnone">Pas d'archive</span></button>`).join("") : '<div class="svempty">Une seule caméra</div>';
+  await Promise.all(SY.cams.map(async (c) => { try { SY.data[c.id + day] = await api(`api/replay?camera_id=${encodeURIComponent(c.id)}&day=${day}`); } catch { SY.data[c.id + day] = { segments: [] }; } }));
+  syncTick();
+}
+function syncTick() {
+  if (!R().sync) return;
+  const main = $("#rVideo"); const t = replayNow(); const local = R().src === "local";
+  SY.cams.forEach((c) => {
+    const box = $(`#rSync [data-sv="${CSS.escape(c.id)}"]`); if (!box) return; const v = $("video", box);
+    const segs = (SY.data[c.id + R().day] || {}).segments || [];
+    const s = t && local ? segs.find((x) => new Date(x.start) <= t && t <= new Date(x.end)) : null;
+    box.classList.toggle("none", !s);
+    if (!s) { if (!v.paused) v.pause(); return; }
+    const off = (t - new Date(s.start)) / 1000;
+    if (v.dataset.src !== s.url) { v.dataset.src = s.url; v.src = s.url; v.onloadedmetadata = () => { v.currentTime = Math.min(off, (v.duration || 1e9) - 0.1); }; return; }
+    if (v.readyState < 1) return;
+    if (Math.abs(v.currentTime - off) > 0.7 * Math.max(1, main.playbackRate)) v.currentTime = Math.min(off, (v.duration || 1e9) - 0.1);
+    v.playbackRate = main.playbackRate;
+    if (main.paused || R().revT) { if (!v.paused) v.pause(); } else if (v.paused) v.play().catch(() => {});
+  });
+}
+$("#rSync").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sv]"); if (!b) return; e.stopPropagation();
+  const t = replayNow(); R().cam = b.dataset.sv; $("#rCam").value = R().cam;
+  loadReplay().then(() => { if (t) seekTo(t); if (R().sync) syncLoad(); });
 });
 $("#rZoom").addEventListener("click", (e) => { const b = e.target.closest("[data-zoom]"); if (!b) return; const t = replayNow(); const v = R().view; centerOn(t ? t.getTime() : (v.s + v.e) / 2, Number(b.dataset.zoom)); });
 // frise : clic = lecture, glisser = déplacement, molette = zoom, survol = heure
@@ -845,7 +887,7 @@ $("#rEvents").addEventListener("dblclick", async (e) => {
   const idx = S.events.findIndex((x) => String(x.id) === b.dataset.id); if (idx >= 0) openLb(idx);
 });
 $("#rSrc").addEventListener("click", (e) => { const b = e.target.closest("[data-src]"); if (!b) return; R().src = b.dataset.src; R().userSrc = true; renderSrc(); renderTimeline(); const t = replayNow(); if (t) seekTo(t); });
-$("#rCam").addEventListener("change", () => { const t = replayNow(); R().cam = $("#rCam").value; loadReplay().then(() => { if (t) seekTo(t); }); });
+$("#rCam").addEventListener("change", () => { const t = replayNow(); R().cam = $("#rCam").value; loadReplay().then(() => { if (t) seekTo(t); if (R().sync) syncLoad(); }); });
 function goToInput() {
   const day = $("#rDay").value || ymd(new Date()); const time = $("#rTime").value || "12:00:00";
   const t = new Date(`${day}T${time.length === 5 ? time + ":00" : time}`);
@@ -868,6 +910,7 @@ function replayKeys(e) {
   if (k === ",") { stopReverse(); v.pause(); seekRel(-1 / 25); return true; }
   if (k === ".") { stopReverse(); v.pause(); seekRel(1 / 25); return true; }
   if (k.toLowerCase() === "f") { toggleFull($("#rStage")); return true; }
+  if (k.toLowerCase() === "m") { toggleSync(); return true; }
   if (!["ArrowLeft", "ArrowRight"].includes(k)) return false;
   if (e.shiftKey) jumpEvent(k === "ArrowRight" ? 1 : -1); else seekRel(k === "ArrowRight" ? 10 : -10);
   return true;
@@ -951,17 +994,17 @@ function openVaultItem(id) {
     if (b.dataset.va === "del") armed(b, "Touchez encore : suppression définitive", async () => { try { await vaultApi(`api/vault/${x.id}?confirm=true`, { method: "DELETE" }); toast("Supprimé du coffre-fort"); closeModal(); loadVault(); } catch (er) { toast(er.message); } }, 4000);
   });
 }
-function vaultDialog() {
+function vaultDialog(download) {
   const now = replayNow();
   const base = now || new Date(`${R().day}T${($("#rTime").value || "12:00:00").padEnd(8, ":00").slice(0, 8)}`);
   const a = new Date(base.getTime() - 30000), b = new Date(Math.min(Date.now(), base.getTime() + 90000));
   const c = camById(R().cam) || { name: R().cam };
-  const m = modal(`<button class="tb close" data-mclose>✕</button><form class="vform" id="vaultForm"><h2>🔒 Mettre au coffre-fort</h2>
-    <p class="muted">${esc(c.name)} · ${dayStart().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}. Le passage est copié depuis les archives SENTINEL et ne sera jamais effacé automatiquement.${R().src !== "local" ? "<br><b>La plage doit être couverte par l'enregistrement continu de SENTINEL.</b>" : ""}</p>
+  const m = modal(`<button class="tb close" data-mclose>✕</button><form class="vform" id="vaultForm"><h2>${download ? "⬇ Exporter ce passage" : "🔒 Mettre au coffre-fort"}</h2>
+    <p class="muted">${esc(c.name)} · ${dayStart().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}. Le passage est copié depuis les archives SENTINEL, sans perte de qualité : téléchargez-le en MP4 ou mettez-le au coffre-fort (jamais effacé automatiquement).${R().src !== "local" ? "<br><b>La plage doit être couverte par l'enregistrement continu de SENTINEL.</b>" : ""}</p>
     <div class="vrange"><label class="field"><span>Début</span><input type="time" step="1" name="a" value="${hms(a)}" required></label><span>→</span><label class="field"><span>Fin</span><input type="time" step="1" name="b" value="${hms(b)}" required></label></div>
     <div class="pills vquick">${[[-30, 90, "−30 s / +1 min 30"], [-60, 240, "−1 / +4 min"], [-300, 300, "± 5 min"], [-900, 900, "± 15 min"]].map(([x, y, l]) => `<button type="button" data-q="${x},${y}">${l}</button>`).join("")}</div>
     <label class="field"><span>Titre</span><input name="title" maxlength="120" placeholder="${esc(c.name)} · ${hm(base)}"></label>
-    <div class="foot"><button type="button" class="btn" data-mclose>Annuler</button><button class="btn primary">🔒 Copier au coffre-fort</button></div></form>`, "small");
+    <div class="foot"><button type="button" class="btn" data-mclose>Annuler</button><button class="btn ${download ? "primary" : ""}" value="export">⬇ Télécharger le MP4</button><button class="btn ${download ? "" : "primary"}" value="vault">🔒 Coffre-fort</button></div></form>`, "small");
   const f = $("#vaultForm", m);
   m.addEventListener("click", (e) => { const q = e.target.closest("[data-q]"); if (!q) return; const [x, y] = q.dataset.q.split(",").map(Number); f.elements.a.value = hms(new Date(base.getTime() + x * 1000)); f.elements.b.value = hms(new Date(Math.min(Date.now(), base.getTime() + y * 1000))); });
   f.addEventListener("submit", async (e) => {
@@ -969,13 +1012,152 @@ function vaultDialog() {
     const at = (v) => new Date(`${R().day}T${v.length === 5 ? v + ":00" : v}`);
     const s0 = at(f.elements.a.value), s1 = at(f.elements.b.value);
     if (!(s1 > s0)) return toast("La fin doit être après le début");
-    const btn = $("button.primary", f); btn.disabled = true; btn.textContent = "Extraction…";
-    try { await vaultApi("api/vault/extract", { method: "POST", body: JSON.stringify({ camera_id: R().cam, start: s0.toISOString(), end: s1.toISOString(), title: f.elements.title.value }) }); closeModal(); toast("Passage mis au coffre-fort"); }
-    catch (er) { toast(er.message); btn.disabled = false; btn.textContent = "🔒 Copier au coffre-fort"; }
+    const btn = e.submitter && e.submitter.value ? e.submitter : $('button[value="vault"]', f); const label = btn.textContent; btn.disabled = true; btn.textContent = "Extraction…";
+    try {
+      if (btn.value === "export") {
+        const r = await post("api/export", { camera_id: R().cam, start: s0.toISOString(), end: s1.toISOString() });
+        const a = document.createElement("a"); a.href = r.url; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+        closeModal(); toast(`Export prêt : ${fmtDur(r.duration)}, ${fmtSize(r.size)}`);
+      } else { await vaultApi("api/vault/extract", { method: "POST", body: JSON.stringify({ camera_id: R().cam, start: s0.toISOString(), end: s1.toISOString(), title: f.elements.title.value }) }); closeModal(); toast("Passage mis au coffre-fort"); }
+    } catch (er) { toast(er.message); btn.disabled = false; btn.textContent = label; }
   });
 }
 $("#vaultBody").addEventListener("click", (e) => { const c = e.target.closest("[data-vid]"); if (c) openVaultItem(+c.dataset.vid); });
 $("#vaultLock").addEventListener("click", () => { V.token = ""; sessionStorage.removeItem("sentinel.vault"); toast("Coffre-fort verrouillé"); loadVault(); });
+
+// ---------------------------------------------------------------- recherche des caméras (ONVIF)
+const BRAND = { reolink: "Reolink", imou: "Imou", dahua: "Dahua", hikvision: "Hikvision", tapo: "TP-Link Tapo", "tp-link": "TP-Link", axis: "Axis", uniview: "Uniview", amcrest: "Amcrest", foscam: "Foscam", ezviz: "EZVIZ" };
+function discoverDialog() {
+  const m = modal(`<button class="tb close" data-mclose>✕</button><div class="disc"><h2>⌕ Caméras du réseau</h2>
+    <p class="muted">SENTINEL interroge chaque adresse de votre réseau local (ports RTSP et ONVIF). Comptez 5 à 15 secondes.</p>
+    <form class="disc-go" id="discGo"><label class="field"><span>Réseau</span><input name="subnet" placeholder="Automatique (ex. 192.168.1.0/24)" maxlength="24"></label><button class="btn primary">Lancer la recherche</button></form>
+    <div id="discList"></div></div>`, "wide disc-modal");
+  const list = $("#discList", m); let found = [];
+  const render = () => {
+    if (!found.length) { list.innerHTML = '<div class="empty">Aucune caméra trouvée. Vérifiez qu\'elle est branchée sur le même réseau, ou indiquez le réseau ci-dessus.</div>'; return; }
+    list.innerHTML = `<div class="dgrid">${found.map((d, i) => `<div class="dcard ${d.known ? "known" : ""}" data-di="${i}">
+      <div class="dhead"><span class="dico">📷</span><div><b>${esc(d.maker || BRAND[d.brand] || "Caméra IP")}${d.model ? " · " + esc(d.model) : ""}</b><small>${esc(d.ip)} · ports ${d.ports.join(", ")}</small></div>
+        ${d.onvif ? '<span class="pill good">ONVIF</span>' : '<span class="pill">RTSP</span>'}</div>
+      ${d.known ? '<div class="muted">Déjà dans SENTINEL</div>' : `<form class="dadd" data-dadd="${i}">
+        <div class="form">${fld("Nom", "name", BRAND[d.brand] ? BRAND[d.brand] + " " + d.ip.split(".").pop() : "Caméra " + d.ip.split(".").pop(), {})}${fld("Identifiant de la caméra", "username", d.brand === "reolink" || d.brand === "imou" || d.brand === "dahua" || d.brand === "hikvision" ? "admin" : "", {})}${fld("Mot de passe", "password", "", { type: "password" })}
+        <label class="field"><span>Enregistrement</span><select name="record_mode"><option value="continuous">Continu</option><option value="motion">Sur mouvement</option><option value="off">Désactivé</option></select></label></div>
+        ${!d.onvif && !BRAND[d.brand] ? `<label class="field"><span>Marque</span><select name="brand"><option value="">Je ne sais pas</option>${Object.entries(BRAND).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>` : ""}
+        <div class="foot"><small class="muted">${d.onvif ? "Les flux seront lus par ONVIF." : BRAND[d.brand] ? "Adresse des flux " + BRAND[d.brand] + " habituelle." : "Choisissez la marque pour l'adresse des flux."}</small><span class="spacer"></span><button class="btn primary">＋ Ajouter</button></div></form>`}</div>`).join("")}</div>`;
+  };
+  $("#discGo", m).addEventListener("submit", async (e) => {
+    e.preventDefault(); const b = $("button", e.target); b.disabled = true; b.textContent = "Recherche…";
+    list.innerHTML = '<div class="disc-wait"><span class="spin"></span>Recherche sur le réseau…</div>';
+    try { const r = await post("api/discover", { subnet: e.target.elements.subnet.value.trim() }); found = r.devices || []; if (!e.target.elements.subnet.value && r.networks?.length) e.target.elements.subnet.placeholder = "Automatique : " + r.networks.join(", "); if (r.hint) toast(r.hint); render(); }
+    catch (er) { list.innerHTML = `<div class="empty">${esc(er.message)}</div>`; }
+    b.disabled = false; b.textContent = "Relancer la recherche";
+  });
+  list.addEventListener("submit", async (e) => {
+    const f = e.target.closest("[data-dadd]"); if (!f) return; e.preventDefault();
+    const d = found[+f.dataset.dadd]; const b = $("button.primary", f); b.disabled = true; b.textContent = "Ajout…";
+    const v = Object.fromEntries(new FormData(f));
+    try {
+      const r = await post("api/discover/add", { ip: d.ip, name: v.name, username: v.username, password: v.password, record_mode: v.record_mode, onvif_port: d.onvif_port, brand: v.brand || d.brand, rtsp_port: d.rtsp_port });
+      d.known = true; render(); toast(r.stream ? `${v.name} ajoutée · ${r.stream.width}×${r.stream.height} ${String(r.stream.codec || "").toUpperCase()}` : `${v.name} ajoutée. ${r.message}`, 6000);
+      await refresh(); if (S.view === "settings") renderSettings();
+    } catch (er) { toast(er.message); b.disabled = false; b.textContent = "＋ Ajouter"; }
+  });
+  $("#discGo", m).requestSubmit();
+}
+
+// ---------------------------------------------------------------- détection intégrée : zones, masques, lignes de passage
+const DK = { zones: ["Zone", "zone"], masks: ["Masque", "mask"], lines: ["Ligne", "line"] };
+function detectSummary(c) {
+  const d = c.detect || { enabled: false, zones: [], masks: [], lines: [] };
+  const parts = [d.zones.length ? `${d.zones.length} zone${d.zones.length > 1 ? "s" : ""}` : "toute l'image", d.masks.length ? `${d.masks.length} masque${d.masks.length > 1 ? "s" : ""}` : "", d.lines.length ? `${d.lines.length} ligne${d.lines.length > 1 ? "s" : ""} de passage` : ""].filter(Boolean).join(" · ");
+  return `<div class="detsum"><span class="dot ${d.enabled ? "on" : ""}"></span><div><b>${d.enabled ? "Active" : "Désactivée"}</b><small>${d.enabled ? esc(parts) + ` · sensibilité ${d.sensitivity} %` : "Sans capteur Home Assistant : SENTINEL analyse lui-même l'image. Dessinez des zones, des masques et des lignes de passage."}</small></div><button type="button" class="btn" data-detedit>✎ Zones et lignes</button></div>`;
+}
+async function detectEditor(id) {
+  const c = camById(id) || { id, name: id };
+  let cfg; try { cfg = (await api(`api/cameras/${encodeURIComponent(id)}/detect`)).config; } catch (e) { return toast(e.message); }
+  cfg = JSON.parse(JSON.stringify(cfg));
+  const D = { tool: "zones", draft: [], sel: null };
+  const m = modal(`<button class="tb close" data-mclose>✕</button><div class="deted">
+    <div class="dleft"><div class="dtools">${Object.entries(DK).map(([k, [l]]) => `<button type="button" data-tool="${k}">${l}</button>`).join("")}<span class="dhelp" id="dHelp"></span></div>
+      <div class="dstage" id="dStage"><img id="dImg" alt=""><div class="dwait" id="dWait">Image de la caméra…</div><svg id="dSvg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><div class="dlabels" id="dLabels"></div></div>
+      <div class="dbar"><button type="button" class="btn" data-d="undo">↶ Point</button><button type="button" class="btn" data-d="close">✓ Terminer la forme</button><span class="spacer"></span><button type="button" class="btn" data-d="reload">⟳ Image</button></div></div>
+    <aside class="dright"><h2>${esc(c.name)} · détection</h2>
+      <label class="opt"><span><b>Détection SENTINEL</b><small>Analyse 5 images/s en basse définition, sans capteur.</small></span><input type="checkbox" id="dOn" ${cfg.enabled ? "checked" : ""}><i class="switch-ui"></i></label>
+      <label class="field"><span>Sensibilité <b id="dSensV">${cfg.sensitivity} %</b></span><input type="range" id="dSens" min="0" max="100" value="${cfg.sensitivity}"></label>
+      <label class="field"><span>Surface minimale <b id="dAreaV">${cfg.min_area} %</b></span><input type="range" id="dArea" min="0.5" max="20" step="0.5" value="${cfg.min_area}"></label>
+      <div class="dmeter"><span>Activité</span><div class="bar"><i id="dLvl"></i><em id="dMin"></em></div><b id="dState">—</b></div>
+      <div class="dlist" id="dList"></div>
+      <div class="foot"><button type="button" class="btn" data-mclose>Annuler</button><button type="button" class="btn primary" data-d="save">Enregistrer</button></div>
+    </aside></div>`, "wide");
+  const svg = $("#dSvg", m), img = $("#dImg", m);
+  const loadImg = () => { $("#dWait", m).textContent = "Image de la caméra…"; $("#dWait", m).classList.remove("hidden"); img.src = `api/cameras/${encodeURIComponent(id)}/frame.jpg?t=${Date.now()}`; };
+  img.onload = () => { $("#dWait", m).classList.add("hidden"); $("#dStage", m).style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`; };
+  img.onerror = () => { $("#dWait", m).textContent = "Image indisponible (caméra hors ligne ou vie privée) : vous pouvez dessiner quand même."; };
+  loadImg();
+  const P = (p) => `${p[0] * 1000},${p[1] * 1000}`;
+  const HELP = { zones: "Cliquez pour poser les coins de la zone surveillée, puis « Terminer ». Sans zone, toute l'image est surveillée.", masks: "Les masques sont ignorés : arbre, route, écran, fenêtre du voisin…", lines: "Deux clics : point A puis point B. Un passage est signalé quand quelque chose traverse la ligne." };
+  const draw = () => {
+    $$("[data-tool]", m).forEach((b) => b.classList.toggle("on", b.dataset.tool === D.tool)); $("#dHelp", m).textContent = HELP[D.tool];
+    let h = "", lab = ""; const L = (p, t, cls = "") => { lab += `<span class="${cls}${p[1] < 0.08 && !cls.startsWith("pt") ? " below" : ""}" style="left:${p[0] * 100}%;top:${p[1] * 100}%">${t}</span>`; };
+    ["masks", "zones"].forEach((k) => cfg[k].forEach((z, i) => { h += `<polygon class="d${DK[k][1]} ${D.sel === k + i ? "sel" : ""}" points="${z.points.map(P).join(" ")}"/>`; L(z.points[0], esc(z.name || DK[k][0] + " " + (i + 1)), DK[k][1]); }));
+    cfg.lines.forEach((l, i) => { const mx = (l.a[0] + l.b[0]) * 500, my = (l.a[1] + l.b[1]) * 500; const nx = -(l.b[1] - l.a[1]), ny = l.b[0] - l.a[0]; const n = Math.hypot(nx, ny) || 1;
+      const arr = (sgn) => `<path class="darr" d="M${mx},${my} l${sgn * nx / n * 50},${sgn * ny / n * 50}"/>`;
+      h += `<line class="dline ${D.sel === "lines" + i ? "sel" : ""}" x1="${l.a[0] * 1000}" y1="${l.a[1] * 1000}" x2="${l.b[0] * 1000}" y2="${l.b[1] * 1000}"/>${l.dir !== "ba" ? arr(-1) : ""}${l.dir !== "ab" ? arr(1) : ""}`; L(l.a, "A · " + esc(l.name || "Ligne " + (i + 1)), "line"); L(l.b, "B", "line"); });
+    if (D.draft.length) h += `<polyline class="ddraft d${DK[D.tool][1]}" points="${D.draft.map(P).join(" ")}"/>` + D.draft.map((p, i) => { L(p, "", "pt" + (i === 0 ? " first" : "")); return ""; }).join("");
+    cfg.lines.forEach((l) => { L(l.a, "", "pt end"); L(l.b, "", "pt end"); });
+    svg.innerHTML = h; $("#dLabels", m).innerHTML = lab;
+    const row = (k, x, i) => `<div class="drow ${D.sel === k + i ? "sel" : ""}" data-sel="${k}${i}"><i class="d${DK[k][1]}"></i><input data-name="${k},${i}" value="${esc(x.name || "")}" placeholder="${DK[k][0]} ${i + 1}" maxlength="40">${k === "lines" ? `<select data-dir="${i}"><option value="both" ${x.dir === "both" ? "selected" : ""}>A⇄B</option><option value="ab" ${x.dir === "ab" ? "selected" : ""}>Sens ①</option><option value="ba" ${x.dir === "ba" ? "selected" : ""}>Sens ②</option></select>` : ""}<button type="button" class="tb" data-ddel="${k},${i}" title="Supprimer">${ICON.trash}</button></div>`;
+    const all = ["zones", "masks", "lines"].flatMap((k) => cfg[k].map((x, i) => row(k, x, i)));
+    $("#dList", m).innerHTML = all.length ? all.join("") : '<p class="muted">Aucune forme : toute l\'image est surveillée.</p>';
+    $("#dMin", m).style.left = Math.min(100, cfg.min_area * 2) + "%";
+  };
+  const finish = () => {
+    if (D.tool === "lines") return;
+    if (D.draft.length < 3) return toast("Au moins 3 points pour une zone ou un masque");
+    if (cfg[D.tool].length >= 8) return toast("8 formes au maximum");
+    cfg[D.tool].push({ name: "", points: D.draft }); D.draft = []; draw();
+  };
+  $("#dStage", m).addEventListener("click", (e) => {
+    const r = svg.getBoundingClientRect(); const p = [+((e.clientX - r.left) / r.width).toFixed(4), +((e.clientY - r.top) / r.height).toFixed(4)];
+    if (p[0] < 0 || p[0] > 1 || p[1] < 0 || p[1] > 1) return;
+    if (D.tool !== "lines" && D.draft.length >= 3 && Math.hypot((p[0] - D.draft[0][0]) * r.width, (p[1] - D.draft[0][1]) * r.height) < 18) return finish();
+    D.draft.push(p);
+    if (D.tool === "lines" && D.draft.length === 2) { if (cfg.lines.length >= 6) toast("6 lignes au maximum"); else cfg.lines.push({ name: "", a: D.draft[0], b: D.draft[1], dir: "both" }); D.draft = []; }
+    draw();
+  });
+  $("#dStage", m).addEventListener("dblclick", (e) => { e.preventDefault(); if (D.draft.length > 3) D.draft.pop(); finish(); });
+  m.addEventListener("input", (e) => {
+    if (e.target.id === "dSens") { cfg.sensitivity = +e.target.value; $("#dSensV", m).textContent = cfg.sensitivity + " %"; }
+    if (e.target.id === "dArea") { cfg.min_area = +e.target.value; $("#dAreaV", m).textContent = cfg.min_area + " %"; draw(); }
+    if (e.target.id === "dOn") cfg.enabled = e.target.checked;
+    if (e.target.dataset.name) { const [k, i] = e.target.dataset.name.split(","); cfg[k][+i].name = e.target.value; }
+    if (e.target.dataset.dir) { cfg.lines[+e.target.dataset.dir].dir = e.target.value; draw(); }
+  });
+  m.addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-tool]"); if (t) { D.tool = t.dataset.tool; D.draft = []; return draw(); }
+    const dl = e.target.closest("[data-ddel]"); if (dl) { const [k, i] = dl.dataset.ddel.split(","); cfg[k].splice(+i, 1); D.sel = null; return draw(); }
+    const sl = e.target.closest("[data-sel]"); if (sl && !e.target.closest("input,select")) { D.sel = D.sel === sl.dataset.sel ? null : sl.dataset.sel; return draw(); }
+    const b = e.target.closest("[data-d]"); if (!b) return;
+    if (b.dataset.d === "undo") { D.draft.pop(); draw(); }
+    if (b.dataset.d === "close") finish();
+    if (b.dataset.d === "reload") loadImg();
+    if (b.dataset.d === "save") {
+      if (D.draft.length >= 3 && D.tool !== "lines") finish();
+      b.disabled = true;
+      try { const r = await api(`api/cameras/${encodeURIComponent(id)}/detect`, { method: "PUT", body: JSON.stringify(cfg) }); if (c.detect !== undefined) c.detect = r.config; toast(cfg.enabled ? "Détection enregistrée et active" : "Détection enregistrée"); closeModal(); await refresh(); renderSettings(); }
+      catch (er) { toast(er.message); b.disabled = false; }
+    }
+  });
+  draw();
+  const poll = async () => {
+    if (!m.isConnected) return;
+    try { const st = (await api(`api/cameras/${encodeURIComponent(id)}/detect`)).status;
+      $("#dLvl", m).style.width = Math.min(100, st.level * 2) + "%"; $("#dLvl", m).classList.toggle("hot", st.active);
+      $("#dState", m).textContent = !st.running ? (cfg.enabled ? "Démarrage…" : "Arrêtée") : st.active ? "Mouvement" : "Calme";
+    } catch { /* ignoré */ }
+    setTimeout(poll, 1000);
+  };
+  poll();
+}
 
 // ---------------------------------------------------------------- maintenance
 async function loadMaintenance() {
@@ -1098,9 +1280,13 @@ function cameraForm(c, i) {
     ${step(3, "Options", "")}
     <div class="opts">
       ${toggle("Caméra active", "Affichée en direct et surveillée.", "enabled", c.enabled)}
-      ${toggle("Enregistrement continu", "Archive 24 h/24, consultable dans Relecture.", "auto_record", c.auto_record)}
-      ${toggle("Image instantanée", "Garde le flux léger ouvert pour un affichage immédiat.", "preload_sd", c.preload_sd)}
+            ${toggle("Image instantanée", "Garde le flux léger ouvert pour un affichage immédiat.", "preload_sd", c.preload_sd)}
+
     </div>
+    <div class="sub">Enregistrement</div>
+    ${radios("record_mode", c.record_mode || (c.auto_record ? "continuous" : "off"), [["continuous", "Continu", "24 h/24, relecture de n'importe quel instant."], ["motion", "Sur mouvement", "Seulement autour des détections : beaucoup moins de place."], ["off", "Désactivé", "Pas d'archive (les détections gardent leur clip)."]])}
+    <div class="sub">Détection de mouvement SENTINEL</div>
+    ${detectSummary(c)}
     <div class="form" style="margin-top:12px">${fld("Ce que voit la caméra d'habitude (aide l'analyse IA)", "decor", c.decor, { full: true, area: true, ph: "Ex. canapé gris, baie vitrée sur la terrasse, chat roux" })}${fld("Couleur", "color", c.color || camColor(c, i), { type: "color" })}</div>
     <div class="foot"><button type="button" class="btn danger" data-delcam>Supprimer</button><span class="spacer"></span><button class="btn primary">Enregistrer</button></div>
   </form>`;
@@ -1111,7 +1297,7 @@ function renderSettings() {
   const banner = haOk ? `<div class="assist"><div><b>Configuration automatique</b><span>SENTINEL associe vos caméras Imou et Reolink et remplit les réglages depuis Home Assistant. Vous pourrez tout ajuster ensuite.</span></div><button class="btn primary" data-autoconf>✦ Tout configurer</button></div>`
     : `<div class="assist warn"><div><b>Home Assistant non connecté</b><span>Redémarrez l'application SENTINEL (Paramètres → Applications → SENTINEL → Redémarrer) pour activer le pilotage, les détections et l'IA.</span></div></div>`;
   if (S.stab === "cameras") {
-    body.innerHTML = banner + cams.map(cameraForm).join("") + `<form class="panel" id="addCam"><div class="sub" style="margin-top:0">Ajouter une caméra</div><div class="form">${fld("Identifiant court", "id", "", { ph: "garage", hint: "minuscules, sans espace" })}${fld("Nom", "name", "", { ph: "Garage" })}</div><div class="foot"><button class="btn primary">Ajouter</button></div></form>`;
+    body.innerHTML = banner + cams.map(cameraForm).join("") + `<div class="panel findcam"><div><b>Trouver les caméras du réseau</b><small>Recherche ONVIF et RTSP sur votre réseau local, puis ajout en quelques clics : SENTINEL lit lui-même l'adresse des flux.</small></div><button type="button" class="btn primary" data-discover>⌕ Rechercher</button></div><form class="panel" id="addCam"><div class="sub" style="margin-top:0">Ajouter une caméra à la main</div><div class="form">${fld("Identifiant court", "id", "", { ph: "garage", hint: "minuscules, sans espace" })}${fld("Nom", "name", "", { ph: "Garage" })}</div><div class="foot"><button class="btn primary">Ajouter</button></div></form>`;
     return;
   }
   const a = s.analysis, p = s.presence, n = s.notify, tv = s.tv, pv = s.privacy;
@@ -1167,15 +1353,34 @@ function renderSettings() {
         <p class="muted" style="margin:10px 0 0;font-size:12px">Les occupants se choisissent dans « Maison et raccourcis ». Le mode nuit caméra est l'interrupteur choisi plus haut.</p>
         ${dupHtml(["privacy"], pv.auto)}</div>`;
   }
-  if (S.stab === "storage") html = `<div class="form">
-      ${fld("Garder l'enregistrement continu (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
-      ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}
-      ${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>
-
-
-      ${step(2, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
-      <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras Imou (connexions limitées).", "go2rtc.restream", s.go2rtc.restream)}</div>
+  if (S.stab === "storage") {
+    if (!S.stor) api("api/storage").then((x) => { S.stor = x; if (S.stab === "storage") renderSettings(); }).catch(() => { S.stor = { folders: [] }; });
+    const X = S.stor || { folders: [], remote: {} }; const st = s.storage || { remote: {} }; const rm = st.remote || {};
+    const gb = (b) => (b / 1e9).toFixed(b > 1e11 ? 0 : 1) + " Go";
+    const folders = [["", "Disque de SENTINEL (Home Assistant)"], ...X.folders.map((f) => [f, f])];
+    if (st.path && !X.folders.includes(st.path)) folders.push([st.path, st.path]);
+    html = `${step(1, "Où enregistrer", "Disque de Home Assistant, ou partage réseau (NAS en SMB ou NFS) ajouté dans Home Assistant : Paramètres → Système → Stockage → Ajouter un stockage réseau, usage « Média ». Il apparaît alors ici sous /media.")}
+      <div class="form"><label class="field"><span>Dossier des enregistrements</span><select name="storage.path">${folders.map(([v, l]) => `<option value="${esc(v)}" ${v === (st.path || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        <small class="hint">${X.root ? `En service : ${esc(X.root)}${X.disk ? ` · ${gb(X.disk.free)} libres sur ${gb(X.disk.total)}` : ""}` : "…"}</small></label>
+        ${fld("Garder les enregistrements (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
+        ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}</div>
+      ${X.fallback ? '<div class="assist warn" style="margin-top:12px"><div><b>Dossier indisponible</b><span>Le dossier choisi ne répond pas (NAS éteint ou non monté) : SENTINEL enregistre en attendant sur son propre disque.</span></div></div>' : ""}
+      ${step(2, "Enregistrement sur mouvement", "Pour les caméras réglées « Sur mouvement » (Réglages → Caméras) : secondes gardées autour de chaque détection.")}
+      <div class="form">${fld("Secondes avant", "storage.motion_pre", st.motion_pre ?? 10, { type: "number", attrs: 'min="0" max="120"' })}${fld("Secondes après", "storage.motion_post", st.motion_post ?? 30, { type: "number", attrs: 'min="5" max="600"' })}</div>
+      ${step(3, "Copie distante", "Une copie hors de la maison, en cas de vol ou de panne : S3 (Amazon, Backblaze, Wasabi, MinIO…) ou SFTP (NAS, serveur).")}
+      ${radios("storage.remote.type", rm.type || "none", [["none", "Aucune", "Tout reste dans la maison."], ["s3", "S3", "Adresse du bucket : https://s3.eu-west-3.amazonaws.com/mon-bucket/dossier"], ["sftp", "SFTP", "Adresse : sftp://nas.local/volume1/sentinel"]])}
+      <div class="form remote-fields">${fld("Adresse", "storage.remote.url", rm.url, { full: true, ph: "https://… ou sftp://…" })}
+        ${fld("Identifiant (clé d'accès S3)", "storage.remote.username", rm.username)}${fld("Mot de passe (clé secrète S3)", "storage.remote.password", "", { type: "password", ph: rm.password_configured ? "•••••• (enregistré)" : "", attrs: 'autocomplete="new-password"' })}
+        ${fld("Région S3", "storage.remote.region", rm.region || "us-east-1")}${fld("Garder la copie distante (jours)", "storage.remote.retention_days", rm.retention_days ?? 30, { type: "number", attrs: 'min="1" max="3650"' })}</div>
+      <div class="sub">Que copier ?</div>
+      ${radios("storage.remote.what", rm.what || "events", [["events", "Détections et coffre-fort", "Clips, images et vidéos protégées : peu de données."], ["all", "Tout", "Aussi l'enregistrement continu : prévoir une bonne connexion."]])}
+      <div class="testline">${X.remote?.last_error ? `<span class="pill bad">✕</span><span>${esc(X.remote.last_error)}</span>` : X.remote?.last_ok ? `<span class="pill good">✓</span><span>Dernière copie ${esc(ago(X.remote.last_ok))} · ${X.remote.count || 0} fichier(s) copiés${X.remote.pending ? ` · ${X.remote.pending} en attente` : ""}</span>` : '<span class="muted">Enregistrez, puis testez la destination.</span>'}<span class="spacer"></span><button type="button" class="btn" data-rtest>Tester</button><button type="button" class="btn" data-rsync>Copier maintenant</button></div>
+      ${step(4, "Carte SD des caméras", "")}
+      <div class="form">${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>
+      ${step(5, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
+      <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras qui acceptent peu de connexions.", "go2rtc.restream", s.go2rtc.restream)}</div>
       <div class="form" style="margin-top:12px">${fld("Adresse du relais", "go2rtc.rtsp_base", s.go2rtc.rtsp_base)}</div>`;
+  }
   body.innerHTML = banner + `<form class="panel" id="globalForm">${html}<div class="foot"><button class="btn primary">Enregistrer</button></div></form>`;
   if (S.stab === "storage") renderVaultPinForm(body);
 }
@@ -1191,7 +1396,7 @@ async function renderVaultPinForm(body) {
 }
 function setPath(o, path, v) { const k = path.split("."); let x = o; while (k.length > 1) { const p = k.shift(); x[p] = x[p] || {}; x = x[p]; } x[k[0]] = v; }
 const LISTS = new Set(["shortcuts", "ha.switches"]);
-const NUMS = new Set(["port", "nvr_channel", "nvr.port", "analysis.images", "incident_gap_seconds", "clip_seconds", "retention_days", "incident_retention_days", "sd_alert_percent", "privacy.tv_off_minutes"]);
+const NUMS = new Set(["storage.motion_pre", "storage.motion_post", "storage.remote.retention_days", "port", "nvr_channel", "nvr.port", "analysis.images", "incident_gap_seconds", "clip_seconds", "retention_days", "incident_retention_days", "sd_alert_percent", "privacy.tv_off_minutes"]);
 function formData(f) {
   const out = {};
   $$("input,select,textarea", f).forEach((el) => {
@@ -1244,10 +1449,13 @@ $("#settingsBody").addEventListener("submit", async (e) => {
       await post("api/vault/pin", { current: f.elements.current?.value || "", pin }); V.token = ""; sessionStorage.removeItem("sentinel.vault");
       toast(pin ? "Code du coffre-fort enregistré" : "Code du coffre-fort retiré"); return renderSettings();
     }
-    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); S.autos = null; refresh(); renderSettings(); }
+    if (f.id === "globalForm") { const r = await api("api/settings", { method: "PUT", body: JSON.stringify(formData(f)) }); S.settings = r.settings; toast("Réglages enregistrés"); S.autos = null; S.stor = null; refresh(); renderSettings(); }
   } catch (er) { toast(er.message); }
 });
 $("#settingsBody").addEventListener("click", async (e) => {
+  const rt = e.target.closest("[data-rtest]");
+  if (rt) { const f = $("#globalForm"); const d = formData(f).storage?.remote || {}; rt.disabled = true; rt.textContent = "Test…"; try { const r = await post("api/storage/test", d); toast(r.message); } catch (er) { toast(er.message); } rt.disabled = false; rt.textContent = "Tester"; return; }
+  if (e.target.closest("[data-rsync]")) { try { await post("api/storage/sync"); toast("Copie lancée"); setTimeout(() => { S.stor = null; renderSettings(); }, 4000); } catch (er) { toast(er.message); } return; }
   const mk = e.target.closest("[data-mknight]");
   if (mk) {
     const h = haHass(); if (!h) return toast("Ouvrez SENTINEL depuis Home Assistant pour créer l'interrupteur");
@@ -1273,10 +1481,12 @@ $("#settingsBody").addEventListener("click", async (e) => {
   const un = e.target.closest("[data-untag]");
   if (un) { S.settings.shortcuts = S.settings.shortcuts.filter((x) => x !== un.dataset.untag); return renderSettings(); }
   if (e.target.closest("[data-autoconf]")) return autoConfigure(e.target.closest("[data-autoconf]"));
+  if (e.target.closest("[data-discover]")) return discoverDialog();
   const f = e.target.closest("[data-camform]"); if (!f) return;
   const id = f.dataset.camform;
   const tb = e.target.closest("[data-test]");
   if (tb) { try { await saveCamera(f); } catch (er) { SETUP.test[id] = { ok: false, msg: er.message }; return renderSettings(); } return testCamera(id, tb); }
+  if (e.target.closest("[data-detedit]")) return detectEditor(id);
   const del = e.target.closest("[data-delcam]");
   if (del) armed(del, "Touchez encore : supprimer", async () => { try { await api(`api/cameras/${encodeURIComponent(id)}?confirm=true`, { method: "DELETE" }); toast("Caméra supprimée"); await refresh(); renderSettings(); } catch (er) { toast(er.message); } });
 });
@@ -1314,11 +1524,37 @@ async function autoConfigure(btn) {
 document.addEventListener("click", (e) => {
   const n = e.target.closest("[data-view]"); if (n && !n.closest(".tile")) go(n.dataset.view);
   if (e.target.closest("[data-goto-settings]")) { S.stab = "cameras"; go("settings"); }
-  const lay = e.target.closest("[data-layout]"); if (lay) { S.solo = lay.dataset.layout === "solo"; localStorage.setItem("sentinel.solo", S.solo ? "1" : ""); renderLive(); }
+  const lay = e.target.closest("[data-layout]"); if (lay) setLayout(lay.dataset.layout);
   const q = e.target.closest("[data-quality]"); if (q) { S.quality = q.dataset.quality; localStorage.setItem("sentinel.quality", S.quality); renderFilter(); for (const t of S.tiles.values()) t.q = null; updateLive(); }
   const f = e.target.closest("[data-filter]"); if (f) { S.filter = f.dataset.filter; S.solo = false; if (f.dataset.filter !== "all") S.sel = f.dataset.filter; localStorage.setItem("sentinel.filter", S.filter); renderFilter(); renderLive(); }
 });
 $("#tvBtn").addEventListener("click", showTv);
+function setLayout(l) {
+  S.wall = l === "wall"; S.solo = l === "solo";
+  localStorage.setItem("sentinel.solo", S.solo ? "1" : ""); localStorage.setItem("sentinel.wall", S.wall ? "1" : "");
+  if (S.wall && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+  if (!S.wall && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  renderLive();
+}
+$("#wallExit").addEventListener("click", () => setLayout("grid"));
+setInterval(() => { const c = $("#wallClock"); if (c) c.textContent = hms(new Date()); }, 1000);
+// thème : sombre, clair ou automatique (selon le système)
+const THEMES = ["dark", "light", "auto"];
+const THEME_LABEL = { dark: "Thème sombre", light: "Thème clair", auto: "Thème automatique (selon l'appareil)" };
+function applyTheme(t) {
+  S.theme = THEMES.includes(t) ? t : "dark"; localStorage.setItem("sentinel.theme", S.theme);
+  const light = S.theme === "light" || (S.theme === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches);
+  document.body.classList.toggle("light", light);
+  $("#themeBtn").title = THEME_LABEL[S.theme] + " · toucher pour changer";
+  $("#themeBtn").innerHTML = S.theme === "light" ? '<svg viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm-1-6h2v3h-2zm0 19h2v3h-2zM1 11h3v2H1zm19 0h3v2h-3zM4.2 5.6l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zM4.2 18.4l2.1-2.1 1.4 1.4-2.1 2.1zM16.3 6.3l2.1-2.1 1.4 1.4-2.1 2.1z"/></svg>'
+    : S.theme === "auto" ? '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2v16a8 8 0 0 0 0-16z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>';
+}
+applyTheme(localStorage.getItem("sentinel.theme") || "dark");
+if (window.matchMedia) matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", () => { if (S.theme === "auto") applyTheme("auto"); });
+$("#themeBtn").addEventListener("click", async () => {
+  const t = THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]; applyTheme(t); toast(THEME_LABEL[t]);
+  try { await api("api/settings", { method: "PUT", body: JSON.stringify({ theme: t }) }); } catch { /* préférence gardée sur cet appareil */ }
+});
 async function setVigilance(on) {
   try { await post("api/vigilance", { on }); toast(on ? "Mode vigilance activé : notification à chaque détection" : "Mode vigilance désactivé"); if (S.settings) S.settings.vigilance = on; await refresh(); if (S.view === "settings") renderSettings(); }
   catch (e) { toast(e.message); }
@@ -1336,7 +1572,9 @@ document.addEventListener("keydown", (e) => {
   const cams = shownCams(); const id = S.sel || cams[0]?.id; const t = id && S.tiles.get(id); const c = id && camById(id);
   if (!t) return;
   let done = true;
-  if (e.key === "Escape" && S.solo) { S.solo = false; localStorage.setItem("sentinel.solo", ""); renderLive(); }
+  if (e.key === "Escape" && S.wall) setLayout("grid");
+  else if (e.key.toLowerCase() === "w") setLayout(S.wall ? "grid" : "wall");
+  else if (e.key === "Escape" && S.solo) { S.solo = false; localStorage.setItem("sentinel.solo", ""); renderLive(); }
   else if (c.ptz && { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }[e.key]) ptz(c.id, { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }[e.key]);
   else if (e.key === "+" || e.key === "=") zoomCenter(t, 1.4);
   else if (e.key === "-") zoomCenter(t, 1 / 1.4);
