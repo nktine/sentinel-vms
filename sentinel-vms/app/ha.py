@@ -275,3 +275,112 @@ async def discover(prefix):
         return {"entities": [], "mapping": {}, "devices": devices}
     return {"entities": [{"entity_id": e, "name": friendly(e), "state": value(e)} for e in dev["entities"]],
             "mapping": mapping_for(dev), "device": dev, "devices": devices}
+
+
+# ---------------------------------------------------------------- WebSocket et carte SD Reolink
+WS_URL = os.getenv("SENTINEL_HA_WS", "ws://supervisor/core/websocket")
+CORE_URL = os.getenv("SENTINEL_HA_CORE", "http://supervisor/core").rstrip("/")
+
+
+async def ws_command(payload, timeout=25):
+    """Commande WebSocket de Home Assistant (navigation et lecture des médias, absentes de l'API REST)."""
+    if not TOKEN:
+        raise HAError("Home Assistant n'est pas joignable (API non autorisée pour l'application).")
+    try:
+        import websockets
+    except ImportError:
+        raise HAError("Module websockets absent : mettez SENTINEL à jour.") from None
+    try:
+        async with asyncio.timeout(timeout):
+            async with websockets.connect(WS_URL, max_size=None, open_timeout=10) as ws:
+                await ws.recv()  # auth_required
+                await ws.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+                if json.loads(await ws.recv()).get("type") != "auth_ok":
+                    raise HAError("Home Assistant a refusé la connexion WebSocket.")
+                await ws.send(json.dumps({"id": 1, **payload}))
+                while True:
+                    msg = json.loads(await ws.recv())
+                    if msg.get("id") == 1 and msg.get("type") == "result":
+                        if not msg.get("success"):
+                            raise HAError((msg.get("error") or {}).get("message") or "Demande refusée")
+                        return msg.get("result")
+    except HAError:
+        raise
+    except Exception as exc:  # connexion coupée, délai dépassé…
+        raise HAError(f"Home Assistant injoignable (WebSocket) : {type(exc).__name__}") from None
+
+
+_reolink_targets = {}
+_sd_cache = {}
+
+
+async def reolink_target(c):
+    """(entrée d'intégration Reolink, voie) de la caméra, d'après ses entités Home Assistant."""
+    ents = [e for e in (c.get("ha_map") or {}).values() if isinstance(e, str) and valid_entity(e)]
+    if not ents:
+        raise HAError("Associez d'abord la caméra à son appareil Home Assistant (Réglages → Caméras).")
+    key = c["id"] + "|" + ",".join(sorted(ents))
+    if key in _reolink_targets:
+        return _reolink_targets[key]
+    tpl = ("{% for e in " + json.dumps(ents) + " %}{% set i = config_entry_id(e) %}"
+           "{% if i and config_entry_attr(i, 'domain') == 'reolink' %}{{ i }}{% break %}{% endif %}{% endfor %}")
+    entry = (await template(tpl)).strip()
+    if not entry:
+        raise HAError("Aucune intégration Reolink trouvée pour cette caméra dans Home Assistant.")
+    ch = int(c.get("nvr_channel") or 0)
+    target = (entry, ch - 1 if ch > 0 else 0)
+    _reolink_targets[key] = target
+    return target
+
+
+def _sd_time(s, tz):
+    from datetime import datetime
+    return datetime.strptime(s, "%Y%m%d%H%M%S").replace(tzinfo=tz)
+
+
+async def reolink_sd_files(c, day, tz, stream="main"):
+    """Enregistrements de la carte SD d'une caméra Reolink pour un jour (via l'intégration Reolink de Home Assistant),
+    triés par heure : [{"id", "start", "end"}]."""
+    import time as _t
+    entry, ch = await reolink_target(c)
+    key = (entry, ch, stream, day.isoformat())
+    hit = _sd_cache.get(key)
+    from datetime import date as _date
+    ttl = 60 if day >= _date.today() else 3600
+    if hit and _t.monotonic() - hit[0] < ttl:
+        return hit[1]
+    mid = f"media-source://reolink/DAY|{entry}|{ch}|{stream}|{day.year}|{day.month}|{day.day}"
+    try:
+        res = await ws_command({"type": "media_source/browse_media", "media_content_id": mid})
+    except HAError as exc:
+        if "injoignable" in str(exc) or "refusé" in str(exc):
+            raise
+        res = {}  # pas d'enregistrement ce jour
+    files = []
+    for item in (res or {}).get("children") or []:
+        ident = (item.get("media_content_id") or "").split("reolink/", 1)[-1].split("|", 6)
+        if len(ident) != 7 or ident[0] != "FILE":
+            continue
+        try:
+            files.append({"id": item["media_content_id"], "start": _sd_time(ident[5], tz), "end": _sd_time(ident[6], tz)})
+        except ValueError:
+            continue
+    files.sort(key=lambda f: f["start"])
+    _sd_cache[key] = (_t.monotonic(), files)
+    return files
+
+
+async def media_sources(media_content_id):
+    """Adresses internes d'un média Home Assistant, de la plus sûre à la plus simple : [(url, en-tête ou "")].
+    1) via le proxy du Supervisor avec le jeton de l'application ; 2) directement sur Home Assistant avec le lien signé."""
+    res = await ws_command({"type": "media_source/resolve_media", "media_content_id": media_content_id})
+    url = (res or {}).get("url") or ""
+    if not url.startswith("/"):
+        raise HAError("Lien de lecture inattendu renvoyé par Home Assistant.")
+    path = url.split("?", 1)[0]
+    direct = os.getenv("SENTINEL_HA_DIRECT", "http://homeassistant:8123").rstrip("/")
+    return [(CORE_URL + path, auth_header()), (direct + url, "")]
+
+
+def auth_header():
+    return f"Authorization: Bearer {TOKEN}\r\n"

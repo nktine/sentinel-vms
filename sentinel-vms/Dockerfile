@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN apk add --no-cache python3 py3-pip ffmpeg tzdata curl \
     && python3 -m pip install --no-cache-dir --break-system-packages \
-       fastapi==0.115.12 uvicorn==0.34.2 pydantic==2.11.4
+       fastapi==0.115.12 uvicorn==0.34.2 pydantic==2.11.4 websockets==13.1
 
 WORKDIR /app
 COPY app/ ./app/

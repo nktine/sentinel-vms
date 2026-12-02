@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -1041,9 +1041,9 @@ def _segments(camera_id):
 
 
 @app.get("/api/replay")
-def replay(camera_id: str, day: str):
+async def replay(camera_id: str, day: str):
     owner_only()
-    cam_or_404(camera_id)
+    c = cam_or_404(camera_id)
     start, end, d = day_bounds(day)
     lo, hi = d, d + timedelta(days=1)
     segs = [s for s in _segments(camera_id)
@@ -1051,7 +1051,15 @@ def replay(camera_id: str, day: str):
     incs = [{"id": i["id"], "start": i["started_at"], "end": i["ended_at"], "category": i["category"],
              "level": i["level"], "summary": i["summary"]}
             for i in store.incidents(camera_id=camera_id, day_start=start, day_end=end, limit=2000)]
-    return {"day": day, "camera_id": camera_id, "segments": segs, "incidents": incs}
+    sd = None
+    if store.is_reolink(c) and ha.available():
+        # enregistrements présents sur la carte SD de la caméra (frise de la source « Carte SD »)
+        try:
+            files = await ha.reolink_sd_files(c, d.date(), engine.local_tz())
+            sd = [{"start": f["start"].isoformat(), "end": f["end"].isoformat()} for f in files]
+        except ha.HAError as exc:
+            log.info("Carte SD %s illisible via Home Assistant : %s", camera_id, exc)
+    return {"day": day, "camera_id": camera_id, "segments": segs, "incidents": incs, "sd_segments": sd}
 
 
 @app.get("/api/replay/file/{camera_id}/{filename}")
@@ -1119,6 +1127,13 @@ async def replay_remote(req: RemotePlayback):
         raise HTTPException(400, "Horodatage invalide")
     if at.tzinfo is None:
         at = at.replace(tzinfo=engine.local_tz())
+    if req.source == "camera" and store.is_reolink(c):
+        # carte SD Reolink : relue via l'intégration Reolink de Home Assistant
+        try:
+            url, start, nxt = await engine.start_reolink_playback(c, at, req.hevc)
+        except RuntimeError as exc:
+            raise HTTPException(404, str(exc))
+        return {"ok": True, "url": url, "start": start.isoformat(), "next": nxt.isoformat() if nxt else None}
     if req.source == "camera" and not store.configured(c):
         raise HTTPException(400, "Caméra non configurée.")
     try:

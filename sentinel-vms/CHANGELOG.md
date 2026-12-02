@@ -1,5 +1,10 @@
 # Journal des modifications
 
+## 1.1.0 — Relecture des cartes SD Reolink
+- **Relecture de la carte SD des caméras Reolink** (Relecture → « Carte SD ») : les caméras Reolink ne proposent pas la relecture RTSP de leur carte, SENTINEL passe donc par l'intégration Reolink de Home Assistant. Aucun enregistrement continu n'est nécessaire sur le disque de Home Assistant.
+- La frise affiche les enregistrements réellement présents sur la carte ; la lecture enchaîne automatiquement sur l'enregistrement suivant.
+- Si l'instant choisi tombe entre deux enregistrements (carte réglée sur « détection »), la lecture reprend au suivant.
+
 ## 1.0.0 — Version complète
 - **Recherche des caméras sur le réseau** (Réglages → Caméras → Rechercher) : caméras ONVIF (marque, modèle) et RTSP ; ajout en quelques clics, adresses des flux lues par ONVIF ou d'après la marque (Reolink, Imou, Dahua, Hikvision, Tapo, Axis, Uniview, Amcrest, Foscam, EZVIZ), image vérifiée.
 - **Détection de mouvement intégrée**, sans capteur : zones surveillées, masques de confidentialité, lignes de passage (un sens ou les deux), sensibilité et surface minimale, éditeur sur l'image avec jauge d'activité. État publié dans Home Assistant (`binary_sensor.sentinel_<caméra>_mouvement`).

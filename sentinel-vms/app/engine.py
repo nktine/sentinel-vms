@@ -169,6 +169,74 @@ async def start_playback(c, source, at, hevc_ok=True):
     raise RuntimeError(explain_playback(last, source, c))
 
 
+async def start_reolink_playback(c, at, hevc_ok=True):
+    """Relecture de la carte SD d'une caméra Reolink, via l'intégration Reolink de Home Assistant (la caméra ne
+    propose pas la relecture RTSP). Lit l'enregistrement qui couvre l'instant demandé, ou le suivant de la journée.
+    Renvoie (url HLS, début réel de la lecture, début de l'enregistrement suivant ou None)."""
+    tz = local_tz()
+    t = at.astimezone(tz)
+    try:
+        files = await ha.reolink_sd_files(c, t.date(), tz)
+    except ha.HAError as exc:
+        raise RuntimeError(str(exc))
+    pick = next((f for f in files if f["start"] <= t < f["end"]), None) or next((f for f in files if f["start"] > t), None)
+    if not pick:
+        raise RuntimeError("Aucun enregistrement sur la carte SD de la caméra à partir de cet instant "
+                           "(réglez l'enregistrement continu dans l'appli Reolink pour couvrir toute la journée).")
+    offset = max(0.0, (t - pick["start"]).total_seconds())
+    later = [f for f in files if f["start"] >= pick["end"] - timedelta(seconds=2) and f is not pick]
+    try:
+        sources = await ha.media_sources(pick["id"])
+    except ha.HAError as exc:
+        raise RuntimeError(str(exc))
+    key = f"pb:{c['id']}"
+    outdir = store.LIVE / c["id"] / "pb"
+    outdir.mkdir(parents=True, exist_ok=True)
+    playlist = outdir / "index.m3u8"
+    errlog = outdir / "ffmpeg.log"
+    hevc = (c.get("codec") or "") in ("hevc", "h265")
+    last = ""
+    for src, header in sources:
+        async with LOCK:
+            await stop_process(key)
+            for f in outdir.glob("*"):
+                if f.is_file():
+                    f.unlink(missing_ok=True)
+            args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rw_timeout", "15000000"]
+            if header:
+                args += ["-headers", header]
+            if offset > 1:
+                args += ["-ss", f"{offset:.1f}"]
+            args += ["-i", src, "-map", "0:v:0", "-an"]
+            if hevc and not hevc_ok:
+                args += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-vf", "scale=-2:720,fps=15",
+                         "-g", "30", "-pix_fmt", "yuv420p"]
+            else:
+                args += ["-c:v", "copy"] + (["-tag:v", "hvc1"] if hevc else [])
+            args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4", "-hls_playlist_type", "event",
+                     "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "independent_segments",
+                     "-hls_segment_filename", str(outdir / "seg_%06d.m4s"), str(playlist)]
+            await start_process(key, args, stderr_path=errlog)
+        touch_live(c["id"], "pb")
+        for _ in range(120):
+            if playlist.exists() and playlist.stat().st_size > 0:
+                start = pick["start"] + timedelta(seconds=offset if offset > 1 else 0)
+                return (f"media/live/{quote(c['id'])}/pb/index.m3u8", start, later[0]["start"] if later else None)
+            if not running(key):
+                break
+            await asyncio.sleep(0.25)
+        await stop_process(key)
+        try:
+            last = errlog.read_text(errors="replace").strip().splitlines()[-1]
+        except (OSError, IndexError):
+            last = last or ""
+        last = re.sub(r"authSig=[^&\s]+", "authSig=***", last.replace(ha.TOKEN, "***") if ha.TOKEN else last)
+    last = last.replace(ha.TOKEN, "***") if ha.TOKEN else last
+    log.warning("Relecture carte SD Reolink %s : %s", c["id"], last or "aucune image")
+    store.event("playback_failed", f"Relecture impossible (carte SD via Home Assistant) : {last or 'aucune image'}", c["id"])
+    raise RuntimeError("La carte SD n'a renvoyé aucune vidéo pour cet instant." + (f" ({last[-160:]})" if last else ""))
+
+
 def is_masked(c):
     ent = c["ha_map"].get("privacy")
     if ent and ha.state(ent):
