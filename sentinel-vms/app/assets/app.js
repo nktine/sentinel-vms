@@ -671,7 +671,7 @@ function renderTimeline() {
   const v = R().view, remote = R().src !== "local", tr = $("#tlTrack");
   const now = Date.now(), endPct = clampPct(pct(Math.min(now, v.e)));
   const bar = (a, b, cls) => { const l = clampPct(pct(a)), r = clampPct(pct(b)); return r > l ? `<div class="tl-seg ${cls}" style="left:${l}%;width:${Math.max(0.15, r - l)}%"></div>` : ""; };
-  tr.innerHTML = (remote ? (endPct > 0 ? `<div class="tl-seg remote" style="left:0;width:${endPct}%"></div>` : "") : d.segments.map((s) => bar(s.start, s.end, "")).join("")) +
+  tr.innerHTML = (remote ? (Array.isArray(d.sd_segments) ? d.sd_segments.map((s) => bar(s.start, s.end, "remote sd")).join("") : endPct > 0 ? `<div class="tl-seg remote" style="left:0;width:${endPct}%"></div>` : "") : d.segments.map((s) => bar(s.start, s.end, "")).join("")) +
     d.incidents.filter((i) => { const p = pct(i.start); return p >= 0 && p <= 100; })
       .map((i) => `<div class="tl-mk ${esc(i.level)}" data-at="${esc(i.start)}" title="${hm(new Date(i.start))} · ${esc(CAT[i.category] || i.category)}${i.summary ? " · " + esc(i.summary) : ""}" style="left:${pct(i.start)}%"></div>`).join("");
   const lanes = R().act || {}; const actBar = (a, b, cls) => { const l = clampPct(pct(a)), r = clampPct(pct(b)); return r > l || (l > 0 && l < 100) ? `<div class="act ${cls}" style="left:${l}%;width:${Math.max(0.35, r - l)}%"></div>` : ""; };
@@ -683,7 +683,7 @@ function renderTimeline() {
   $("#rRange").textContent = `${hm(new Date(v.s))} – ${v.e - dayStart().getTime() >= 864e5 ? "24:00" : hm(new Date(v.e))}`;
   const mins = d.segments.reduce((a, s) => a + (new Date(s.end) - new Date(s.start)) / 60000, 0);
   const c = camById(R().cam);
-  $("#rInfo").textContent = remote ? `${SRC[R().src]} · ${d.incidents.length} événement(s)`
+  $("#rInfo").textContent = remote ? `${SRC[R().src]}${Array.isArray(d.sd_segments) ? ` · ${d.sd_segments.length} enregistrement(s) sur la carte` : ""} · ${d.incidents.length} événement(s)`
     : d.segments.length ? `${Math.round(mins)} min archivées · ${d.incidents.length} événement(s)` : `Pas d'archive SENTINEL ce jour${c && isMasked(c) ? " (confidentialité)" : ""} : choisissez « Carte SD »`;
   updateCursor();
 }
@@ -705,12 +705,14 @@ async function remotePlay(when, keepReverse) {
   $("#rEmpty").classList.remove("hidden"); $("#rEmpty").textContent = "Recherche de l'enregistrement…";
   try {
     const r = await post("api/replay/remote", { camera_id: R().cam, at: new Date(when).toISOString(), source: R().src, hevc: HEVC_OK });
-    R().remote = { start: new Date(r.start).getTime(), cam: R().cam };
+    R().remote = { start: new Date(r.start).getTime(), cam: R().cam, next: r.next ? new Date(r.next) : null };
     if (R().hls) { R().hls.destroy(); R().hls = null; }
     if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 120, maxMaxBufferLength: 300 }); R().hls = h; h.loadSource(r.url); h.attachMedia(v); }
     else v.src = r.url;
     v.dataset.src = ""; R().seg = -1;
     v.onplaying = () => $("#rEmpty").classList.add("hidden");
+    // carte SD Reolink : un fichier par enregistrement, on enchaîne sur le suivant à la fin
+    v.onended = () => { const n = R().remote && R().remote.next; if (n && R().src !== "local" && !R().revT) remotePlay(n); };
     v.playbackRate = R().speed; if (keepReverse) v.onloadedmetadata = () => { v.currentTime = Math.max(0, (v.duration || 60) - 1); }; else v.play().catch(() => {});
     clearInterval(R().ka); R().ka = setInterval(() => post(`api/replay/remote/keepalive?camera_id=${encodeURIComponent(R().cam)}`).catch(() => {}), 15000);
   } catch (e) { $("#rEmpty").textContent = e.message; stopReverse(); }
