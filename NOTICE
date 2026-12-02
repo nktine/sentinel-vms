@@ -1,0 +1,10 @@
+SENTINEL VMS
+Copyright 2026 nktine (https://github.com/nktine/sentinel-vms)
+
+Ce produit est distribué sous licence Apache 2.0 (voir LICENSE).
+Le nom « SENTINEL VMS » et son logo désignent ce projet : un dérivé doit porter un autre nom.
+
+Composants tiers utilisés à l'exécution :
+- FFmpeg (https://ffmpeg.org), sous licence LGPL/GPL selon la compilation fournie par Alpine Linux.
+- hls.js (https://github.com/video-dev/hls.js), sous licence Apache 2.0.
+- FastAPI, Uvicorn, Pydantic, sous licence MIT.

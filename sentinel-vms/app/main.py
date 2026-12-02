@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import engine, ha, store
+from . import engine, ha, motion, onvif, storage, store
 
 # Fuseau horaire du système hôte (s6-overlay ne le transmet pas toujours) : noms des archives, jours, frise.
 if ha.container_env("TZ") and not os.getenv("TZ"):
@@ -25,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "0.9.3"
+VERSION = "1.0.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -86,7 +87,6 @@ async def guard_media(request: Request, call_next):
 
 app.mount("/assets", StaticFiles(directory=str(BASE / "assets")), name="assets")
 app.mount("/media/live", StaticFiles(directory=str(store.LIVE)), name="live-media")
-app.mount("/media/recordings", StaticFiles(directory=str(store.RECORDINGS)), name="recording-media")
 app.mount("/media/events", StaticFiles(directory=str(store.EVENT_MEDIA)), name="event-media")
 
 
@@ -156,6 +156,7 @@ class CameraUpdate(BaseModel):
     go2rtc_hd: str = Field(default="", max_length=80, pattern=r"^[A-Za-z0-9_.-]*$")
     go2rtc_sd: str = Field(default="", max_length=80, pattern=r"^[A-Za-z0-9_.-]*$")
     nvr_channel: int = Field(default=0, ge=0, le=64)
+    record_mode: Literal["continuous", "motion", "off", ""] = ""
     ha: HAMap = HAMap()
 
     @field_validator("port")
@@ -291,6 +292,39 @@ class NvrCfg(BaseModel):
     password: str = Field(default="", max_length=200)
 
 
+class RemoteCfg(BaseModel):
+    type: Literal["none", "s3", "sftp"] = "none"
+    url: str = Field(default="", max_length=300)
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=300)
+    region: str = Field(default="us-east-1", max_length=40, pattern=r"^[A-Za-z0-9-]*$")
+    what: Literal["events", "all"] = "events"
+    retention_days: int = Field(default=30, ge=1, le=3650)
+
+    @field_validator("url")
+    @classmethod
+    def vu(cls, v):
+        v = (v or "").strip()
+        if v and not re.match(r"^(https?|sftp)://[^\s\"']+$", v):
+            raise ValueError("Adresse de destination invalide (https://… pour S3, sftp://… pour SFTP)")
+        return v
+
+
+class StorageCfg(BaseModel):
+    path: str = Field(default="", max_length=200)
+    motion_pre: int = Field(default=10, ge=0, le=120)
+    motion_post: int = Field(default=30, ge=5, le=600)
+    remote: RemoteCfg = RemoteCfg()
+
+    @field_validator("path")
+    @classmethod
+    def vp(cls, v):
+        v = (v or "").strip().rstrip("/")
+        if v and (not v.startswith("/media/") or ".." in v or not re.fullmatch(r"[A-Za-z0-9_./ -]+", v)):
+            raise ValueError("Le dossier d'enregistrement doit être sous /media (ex. /media/nas/sentinel)")
+        return v
+
+
 class SettingsModel(BaseModel):
     retention_days: int = Field(default=7, ge=1, le=90)
     incident_retention_days: int = Field(default=30, ge=1, le=365)
@@ -308,6 +342,8 @@ class SettingsModel(BaseModel):
     nvr: NvrCfg = NvrCfg()
     automations: AutomationsCfg = AutomationsCfg()
     vigilance: bool = False
+    theme: Literal["dark", "light", "auto"] = "dark"
+    storage: StorageCfg = StorageCfg()
 
     @field_validator("shortcuts")
     @classmethod
@@ -371,6 +407,7 @@ def public_camera(c):
     out.update({
         "enabled": bool(c.get("enabled")), "auto_record": bool(c.get("auto_record")),
         "preload_sd": bool(c.get("preload_sd")),
+        "record_mode": store.record_mode(c), "detect": store.detect_cfg(c),
         "password_configured": bool(c.get("password")), "configured": store.configured(c),
         "ha": c["ha_map"], "masked": engine.is_masked(c), "motion": motion_info(c),
         "live": {q: engine.running(f"live:{c['id']}:{q}") for q in ("hd", "sd")},
@@ -474,7 +511,7 @@ def status():
             "configured_count": sum(1 for c in cams if store.configured(c)),
             "live_count": sum(1 for k in engine.PROCESSES if k.startswith("live:") and engine.running(k)),
             "recording_count": sum(1 for c in cams if engine.running("record:" + c["id"])),
-            "archive_count": sum(1 for _ in store.RECORDINGS.rglob("*.mp4")),
+            "archive_count": sum(1 for _ in store.rec_root().rglob("*.mp4")),
             "ffmpeg": engine.ffmpeg_ok(), "home_assistant": ha.available(), "guest": guest_mode(),
             "disk": engine.disk(), "vault": store.vault_usage()}
 
@@ -489,7 +526,7 @@ async def dashboard():
             "cameras": [public_camera(c) for c in store.cameras()],
             "incidents": [] if guest else recent,
             "shortcuts": [] if guest else [shortcut_info(e) for e in cfg["shortcuts"]],
-            "tv": bool(cfg["tv"]["remote"]), "server_time": store.now(), "vigilance": bool(cfg.get("vigilance"))}
+            "tv": bool(cfg["tv"]["remote"]), "server_time": store.now(), "vigilance": bool(cfg.get("vigilance")), "theme": cfg.get("theme") or "dark"}
 
 
 # ---------------------------------------------------------------- caméras
@@ -530,6 +567,10 @@ async def update_camera(camera_id: str, update: CameraUpdate):
     if not item["password"]:
         item["password"] = old["password"]
     item["ha"] = json.dumps(item["ha"])
+    if item["record_mode"]:
+        item["auto_record"] = item["record_mode"] != "off"
+    else:
+        item["record_mode"] = old.get("record_mode") or ""  # formulaire sans le champ : on garde le mode choisi
     for k in ("enabled", "auto_record", "preload_sd"):
         item[k] = int(item[k])
     restream_changed = (old.get("go2rtc_hd") or "") != item["go2rtc_hd"]
@@ -564,6 +605,78 @@ async def test_camera(camera_id: str):
         raise HTTPException(502, engine.connection_hint(c))
     store.event("camera_test_ok", f"Connexion RTSP validée : {c['name']}", camera_id)
     return {"ok": True, **main, "sub": sub}
+
+
+# ---------------------------------------------------------------- recherche réseau (ONVIF) et ajout rapide
+class DiscoverReq(BaseModel):
+    subnet: str = Field("", max_length=24)
+
+
+class QuickAdd(BaseModel):
+    ip: str = Field(min_length=7, max_length=15)
+    name: str = Field(min_length=1, max_length=60)
+    username: str = Field("", max_length=64)
+    password: str = Field("", max_length=128)
+    onvif_port: int | None = None
+    brand: str = Field("", max_length=20)
+    rtsp_port: int = 554
+    record_mode: Literal["continuous", "motion", "off"] = "continuous"
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v):
+        import ipaddress
+        ip = ipaddress.ip_address(v)
+        if not ip.is_private:
+            raise ValueError("Adresse du réseau local attendue")
+        return str(ip)
+
+
+DISCOVERY = {"running": False}
+
+
+@app.post("/api/discover")
+async def discover(req: DiscoverReq):
+    owner_only()
+    if DISCOVERY["running"]:
+        raise HTTPException(409, "Recherche déjà en cours")
+    DISCOVERY["running"] = True
+    try:
+        cams = store.cameras()
+        return await onvif.discover(req.subnet.strip() or None, [c["ip"] for c in cams], {c["ip"] for c in cams if c["ip"]})
+    finally:
+        DISCOVERY["running"] = False
+
+
+@app.post("/api/discover/add")
+async def discover_add(req: QuickAdd):
+    owner_only()
+    try:
+        found = await onvif.resolve(req.ip, req.username, req.password, req.onvif_port, req.brand, req.rtsp_port)
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc))
+    if not found["rtsp_path"]:
+        raise HTTPException(422, "Adresse du flux introuvable : ajoutez la caméra puis indiquez son chemin RTSP dans « Réglages avancés de connexion ».")
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", req.name.lower()).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:24] or "camera"
+    cid, n = base, 2
+    while store.camera(cid):
+        cid, n = f"{base}-{n}", n + 1
+    store.add_camera(cid, req.name)
+    store.update_camera(cid, {"ip": req.ip, "port": found["port"], "username": req.username, "password": req.password,
+                              "rtsp_path": found["rtsp_path"], "sub_path": found["sub_path"],
+                              "record_mode": req.record_mode, "auto_record": int(req.record_mode != "off"), "enabled": 1})
+    store.event("camera_added", f"Caméra ajoutée depuis le réseau : {req.name}", cid)
+    c = store.camera(cid)
+    info = None
+    if engine.ffmpeg_ok():
+        try:
+            info = await engine.probe(c, timeout=10)
+        except asyncio.TimeoutError:
+            info = None
+    return {"ok": True, "id": cid, "source": found["source"], "profiles": found["profiles"], "stream": info,
+            "message": "Flux vérifié" if info else engine.connection_hint(c)}
 
 
 # ---------------------------------------------------------------- direct
@@ -730,6 +843,70 @@ async def snapshot(camera_id: str):
     return {"ok": True, "incident_id": iid, "event_id": iid, "image": f"media/events/{files[0]}"}
 
 
+# ---------------------------------------------------------------- détection intégrée (zones, masques, lignes)
+Point = list[float]
+
+
+class Polygon(BaseModel):
+    name: str = Field("", max_length=40)
+    points: list[Point] = Field(default_factory=list, max_length=24)
+
+    @field_validator("points")
+    @classmethod
+    def _pts(cls, v):
+        return [[min(1.0, max(0.0, float(p[0]))), min(1.0, max(0.0, float(p[1])))] for p in v if len(p) == 2]
+
+
+class Tripwire(BaseModel):
+    name: str = Field("", max_length=40)
+    a: Point
+    b: Point
+    dir: Literal["both", "ab", "ba"] = "both"
+
+    @field_validator("a", "b")
+    @classmethod
+    def _pt(cls, v):
+        if len(v) != 2:
+            raise ValueError("point attendu : [x, y]")
+        return [min(1.0, max(0.0, float(v[0]))), min(1.0, max(0.0, float(v[1])))]
+
+
+class DetectCfg(BaseModel):
+    enabled: bool = False
+    sensitivity: int = Field(50, ge=0, le=100)
+    min_area: float = Field(2, ge=0.2, le=50)
+    zones: list[Polygon] = Field(default_factory=list, max_length=8)
+    masks: list[Polygon] = Field(default_factory=list, max_length=8)
+    lines: list[Tripwire] = Field(default_factory=list, max_length=6)
+
+
+@app.get("/api/cameras/{camera_id}/detect")
+async def get_detect(camera_id: str):
+    c = cam_or_404(camera_id)
+    return {"config": store.detect_cfg(c), "status": motion.status(camera_id)}
+
+
+@app.put("/api/cameras/{camera_id}/detect")
+async def put_detect(camera_id: str, cfg: DetectCfg):
+    owner_only()
+    cam_or_404(camera_id)
+    store.update_camera(camera_id, {"detect": json.dumps(cfg.model_dump())})
+    await engine.reconcile_detection()
+    return {"ok": True, "config": store.detect_cfg(store.camera(camera_id))}
+
+
+@app.get("/api/cameras/{camera_id}/frame.jpg")
+async def camera_frame(camera_id: str):
+    c = cam_or_404(camera_id)
+    require_ready(c)
+    if engine.is_masked(c):
+        raise HTTPException(409, "Vie privée active : l'image est masquée.")
+    data = await engine.grab_frame(c)
+    if not data:
+        raise HTTPException(502, "Image indisponible : vérifiez le flux de la caméra.")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/cameras/{camera_id}/record")
 async def record(camera_id: str, cmd: ClipCommand):
     c = cam_or_404(camera_id)
@@ -849,9 +1026,8 @@ def delete_incidents(day: str, camera_id: str = "", confirm: bool = False):
 
 # ---------------------------------------------------------------- relecture
 def _segments(camera_id):
-    folder = store.RECORDINGS / camera_id
     out = []
-    for f in sorted(folder.glob("*.mp4")) if folder.exists() else []:
+    for f in store.archive_files(camera_id):
         start = engine.recording_start(f)
         if not start:
             continue
@@ -883,11 +1059,10 @@ def replay_file(camera_id: str, filename: str, request: Request):
     """Sert une archive avec prise en charge des plages d'octets ; un segment encore en cours d'écriture
     est servi jusqu'à sa taille au moment de la demande (sinon le navigateur refuse la lecture)."""
     owner_only()
-    if camera_id not in {c["id"] for c in store.cameras()} or Path(filename).name != filename or not filename.endswith(".mp4"):
+    if camera_id not in {c["id"] for c in store.cameras()}:
         raise HTTPException(400, "Archive invalide")
-    folder = (store.RECORDINGS / camera_id).resolve()
-    target = (folder / filename).resolve()
-    if target.parent != folder or not target.is_file():
+    target = store.find_archive(camera_id, filename)
+    if not target:
         raise HTTPException(404, "Archive introuvable")
     return ranged_file(target, request)
 
@@ -1023,11 +1198,10 @@ def recordings(camera_id: str = ""):
 @app.delete("/api/recordings/{camera_id}/{filename}")
 def delete_recording(camera_id: str, filename: str):
     owner_only()
-    if camera_id not in {c["id"] for c in store.cameras()} or Path(filename).name != filename or not filename.endswith(".mp4"):
+    if camera_id not in {c["id"] for c in store.cameras()}:
         raise HTTPException(400, "Archive invalide")
-    folder = (store.RECORDINGS / camera_id).resolve()
-    target = (folder / filename).resolve()
-    if target.parent != folder or not target.is_file():
+    target = store.find_archive(camera_id, filename)
+    if not target:
         raise HTTPException(404, "Archive introuvable")
     target.unlink()
     store.event("recording_deleted", f"Archive supprimée : {filename}", camera_id)
@@ -1077,6 +1251,94 @@ async def replay_activity(camera_id: str, day: str):
             spans.append([on_at, stop.isoformat(timespec="seconds")])
         out["lanes"][kind] = spans
     return out
+
+
+# ---------------------------------------------------------------- exports
+class ExportReq(BaseModel):
+    camera_id: str
+    start: str
+    end: str
+
+
+@app.post("/api/export")
+async def export(body: ExportReq):
+    owner_only()
+    c = cam_or_404(body.camera_id)
+    a, b = _vault_time(body.start), _vault_time(body.end)
+    if b <= a:
+        raise HTTPException(400, "La fin doit être après le début.")
+    if (b - a).total_seconds() > 4 * 3600:
+        raise HTTPException(400, "Quatre heures au maximum par export.")
+    try:
+        target, real_start, length = await engine.export_range(c, a, b)
+    except RuntimeError as exc:
+        raise HTTPException(404, str(exc))
+    name = f"{c['name']}_{real_start.strftime('%Y-%m-%d_%H-%M-%S')}.mp4".replace(" ", "_")
+    return {"ok": True, "url": f"api/export/file/{target.name}?name={quote(name)}", "duration": length, "size": target.stat().st_size}
+
+
+@app.get("/api/export/file/{filename}")
+def export_file(filename: str, name: str = ""):
+    owner_only()
+    if Path(filename).name != filename or not filename.endswith(".mp4"):
+        raise HTTPException(400, "Fichier invalide")
+    target = (engine.EXPORTS / filename).resolve()
+    if target.parent != engine.EXPORTS.resolve() or not target.is_file():
+        raise HTTPException(404, "Export expiré : relancez-le.")
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name or filename)[:120] or filename
+    return FileResponse(target, media_type="video/mp4", filename=safe)
+
+
+# ---------------------------------------------------------------- stockage
+def _media_folders():
+    """Dossiers proposés pour l'enregistrement : /media et ses sous-dossiers (dont les partages réseau)."""
+    out = []
+    base = Path("/media")
+    if base.is_dir():
+        for d in sorted(base.iterdir()):
+            if d.is_dir() and not d.name.startswith("."):
+                out.append(str(d))
+                try:
+                    out += [str(x) for x in sorted(d.iterdir()) if x.is_dir() and not x.name.startswith(".")][:12]
+                except OSError:
+                    pass
+    return out[:60]
+
+
+@app.get("/api/storage")
+def storage_status():
+    owner_only()
+    root = store.rec_root()
+    cfg = store.settings()["storage"]
+    try:
+        u = shutil.disk_usage(root)
+        disk = {"total": u.total, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0}
+    except OSError:
+        disk = None
+    return {"root": str(root), "wanted": cfg.get("path") or "", "fallback": bool(cfg.get("path")) and str(root) != cfg.get("path"),
+            "disk": disk, "folders": _media_folders(), "curl": storage.curl_ok(),
+            "remote": {**{k: v for k, v in storage.SYNC.items() if k != "busy"}, "busy": storage.SYNC["busy"], **store.upload_stats()}}
+
+
+@app.post("/api/storage/test")
+async def storage_test(data: dict):
+    """Teste une destination distante avec les valeurs du formulaire (mot de passe vide = celui enregistré)."""
+    owner_only()
+    cur = store.settings()["storage"]["remote"]
+    r = {**cur, **{k: v for k, v in (data or {}).items() if k in ("type", "url", "username", "password", "region") and v not in (None, "")}}
+    try:
+        r = RemoteCfg(**r).model_dump()
+    except Exception as exc:
+        raise HTTPException(422, str(exc)[:300])
+    ok, msg = await storage.test_remote(r)
+    return {"ok": ok, "message": msg}
+
+
+@app.post("/api/storage/sync")
+async def storage_sync():
+    owner_only()
+    asyncio.create_task(storage.remote_sync(max_files=50))
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- mode vigilance
@@ -1327,6 +1589,9 @@ def public_settings(cfg):
     cfg = json.loads(json.dumps(cfg))
     cfg["nvr"]["password_configured"] = bool(cfg["nvr"].get("password"))
     cfg["nvr"]["password"] = ""
+    rem = cfg.get("storage", {}).get("remote", {})
+    rem["password_configured"] = bool(rem.get("password"))
+    rem["password"] = ""
     return cfg
 
 
@@ -1341,12 +1606,18 @@ def put_settings(data: dict):
     cfg = store.settings()
     if isinstance(data.get("nvr"), dict) and not data["nvr"].get("password"):
         data["nvr"].pop("password", None)  # champ vide = conserver le mot de passe enregistré
+    rem = (data.get("storage") or {}).get("remote") if isinstance(data.get("storage"), dict) else None
+    if isinstance(rem, dict):
+        rem.pop("password_configured", None)
+        if not rem.get("password"):
+            rem.pop("password", None)
     merged = store._merge(cfg, data)
     try:
         valid = SettingsModel(**merged).model_dump()
     except Exception as exc:
         raise HTTPException(422, str(exc)[:400])
     saved = store.save_settings(valid)
+    store.reset_root()
     store.event("settings_updated", "Réglages mis à jour")
     return {"ok": True, "settings": public_settings(saved)}
 

@@ -1,4 +1,4 @@
-/* SENTINEL VMS – carte Lovelace premium (0.8.0)
+/* SENTINEL VMS – carte Lovelace premium (1.0.0)
  *
  *   type: custom:sentinel-vms-card
  *   mode: app                 # app (défaut) : l'application complète avec son menu ; compact : carte résumée
@@ -13,7 +13,7 @@
  * La carte parle à SENTINEL par l'Ingress Home Assistant : il faut un compte administrateur.
  */
 (() => {
-  const VERSION = "0.8.0";
+  const VERSION = "1.0.0";
   const HLS_SRC = "https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js";
   const PALETTE = ["#5ff0ff", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa"];
   const CAT = { personne: "Personne", animal: "Animal", vehicule: "Véhicule", livraison: "Livraison", mouvement: "Mouvement", capture: "Capture", manuel: "Manuel", autre: "Autre" };

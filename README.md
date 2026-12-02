@@ -5,12 +5,14 @@
 # SENTINEL VMS
 
 **La vidéosurveillance professionnelle, intégrée à Home Assistant.**
-Direct instantané, relecture à la seconde, détections analysées par IA, coffre-fort vidéo, sur PC, tablette et téléphone.
+Direct instantané, relecture synchronisée à la seconde, détection avec zones et lignes de passage, analyse IA, coffre-fort vidéo, copie S3 / SFTP, sur PC, tablette et téléphone.
 
-[![Version](https://img.shields.io/badge/version-0.9.3-5ff0ff?style=flat-square&labelColor=0b1424)](sentinel-vms/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.0-5ff0ff?style=flat-square&labelColor=0b1424)](sentinel-vms/CHANGELOG.md)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-application-3d7bff?style=flat-square&logo=homeassistant&logoColor=white&labelColor=0b1424)](https://www.home-assistant.io/)
 [![Architectures](https://img.shields.io/badge/arch-aarch64%20%7C%20amd64-34d399?style=flat-square&labelColor=0b1424)](sentinel-vms/config.yaml)
 [![Langue](https://img.shields.io/badge/interface-fran%C3%A7ais-a78bfa?style=flat-square&labelColor=0b1424)](#)
+[![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-f59e0b?style=flat-square&labelColor=0b1424)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black&labelColor=0b1424)](https://buymeacoffee.com/allsecu)
 
 [![Ajouter le dépôt à Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fnktine%2Fsentinel-vms)
 
@@ -32,6 +34,7 @@ Direct instantané, relecture à la seconde, détections analysées par IA, coff
 - [Prise en main](#prise-en-main)
 - [Stockage, vie privée et sécurité](#stockage-vie-privée-et-sécurité)
 - [Dépannage](#dépannage)
+- [Soutenir le projet](#soutenir-le-projet)
 - [Feuille de route](#feuille-de-route)
 
 ---
@@ -79,6 +82,28 @@ Direct instantané, relecture à la seconde, détections analysées par IA, coff
 - **Contrôles rapides** : confidentialité, lumière, détection, suivi automatique, sirène (double appui), vision nocturne.
 - **Actions** : capture, clip de 30 s, relecture à l'instant, plein écran.
 - **Raccourcis** Home Assistant de votre choix : mode invités, projecteur, alarme…
+- **Mur d'écrans** (touche W) : toutes les caméras en plein écran, sans aucune commande, avec l'heure. Idéal sur une TV ou une tablette murale.
+- **Thème sombre, clair ou automatique** (selon le système), d'un toucher en bas de la barre latérale.
+</details>
+
+<details>
+<summary><b>Caméras : recherche sur le réseau et ajout en quelques clics</b></summary>
+
+- **Rechercher** (Réglages → Caméras) parcourt votre réseau local : caméras **ONVIF** (marque et modèle affichés) et flux **RTSP**.
+- Saisissez l'identifiant et le mot de passe de la caméra : SENTINEL lit lui-même, par ONVIF, l'adresse du flux principal et du sous-flux, puis vérifie l'image.
+- Sans ONVIF, les adresses habituelles de la marque sont proposées : Reolink, Imou, Dahua, Hikvision, TP-Link Tapo, Axis, Uniview, Amcrest, Foscam, EZVIZ.
+- Toujours possible à la main, pour toute caméra RTSP.
+</details>
+
+<details>
+<summary><b>Détection de mouvement intégrée : zones, masques, lignes de passage</b></summary>
+
+- Aucun capteur nécessaire : SENTINEL analyse lui-même 5 images par seconde en basse définition (très peu de processeur, rien à installer).
+- **Zones** : seules les parties dessinées sont surveillées (allée, porte, jardin).
+- **Masques de confidentialité** : parties toujours ignorées (arbre, route, fenêtre du voisin).
+- **Lignes de passage** : un incident « Passage : Portail » quand quelque chose franchit la ligne, dans un sens ou dans les deux.
+- Éditeur sur l'image de la caméra, avec jauge d'activité en direct pour régler la sensibilité et la surface minimale.
+- Fonctionne en plus des détections de la caméra (Imou, Reolink) ; l'état est publié dans Home Assistant (`binary_sensor.sentinel_<caméra>_mouvement`) pour vos automatisations.
 </details>
 
 <details>
@@ -94,11 +119,21 @@ Direct instantané, relecture à la seconde, détections analysées par IA, coff
 <details>
 <summary><b>Relecture professionnelle</b></summary>
 
-- Deux sources : **archives SENTINEL** (enregistrement continu) et **carte SD** de la caméra.
+- Deux sources : **archives SENTINEL** et **carte SD** de la caméra.
+- **Relecture synchronisée** (touche M) : les autres caméras suivent en vignettes, à la même seconde ; un toucher sur une vignette la passe en grand.
 - Recherche par date et heure à la seconde, jour précédent ou suivant.
 - Lecture et pause, ±10 s, ±30 s, **image par image**, **lecture arrière**, vitesses **½× à 16×**, événement précédent ou suivant.
 - **Frise** zoomable (24 h → 15 min) : archives, marqueurs d'événements et **activité** (mouvement, personne, autres détections) issue de l'historique Home Assistant.
-- Capture de l'image affichée, téléchargement de l'archive, plein écran.
+- Capture de l'image affichée, **export MP4** d'un passage choisi (sans perte de qualité), plein écran.
+</details>
+
+<details>
+<summary><b>Enregistrement et stockage</b></summary>
+
+- Par caméra : **continu** (24 h/24), **sur mouvement** (seulement autour des détections, avec secondes avant et après réglables) ou désactivé.
+- Enregistrement sans réencodage (copie du flux), segments MP4.
+- Où : disque de Home Assistant ou **NAS** (partage SMB / NFS ajouté dans Home Assistant, usage « Média »), conservation de 1 à 90 jours.
+- **Copie distante** hors de la maison : **S3** (Amazon, Backblaze, Wasabi, MinIO…) ou **SFTP**, détections et coffre-fort seulement ou tout, avec sa propre durée de conservation.
 </details>
 
 <details>
@@ -135,7 +170,7 @@ Direct instantané, relecture à la seconde, détections analysées par IA, coff
 |---|:---:|---|
 | **Home Assistant OS** ou **Supervised** | ✅ | Les applications (add-ons) demandent le Supervisor. Home Assistant Container et Core ne les acceptent pas. |
 | Machine **aarch64** ou **amd64** | ✅ | Raspberry Pi 5 (4 Go ou plus), mini-PC, machine virtuelle. |
-| Caméras avec flux **RTSP** | ✅ | Accessibles sur le réseau local (adresse IP fixe conseillée). |
+| Caméras avec flux **RTSP** (ONVIF conseillé) | ✅ | Toutes marques, accessibles sur le réseau local (adresse IP fixe conseillée). ONVIF permet l'ajout automatique. |
 | Stockage sur **SSD** | Recommandé | Indispensable pour l'enregistrement continu : une carte SD de Raspberry s'use vite. |
 | Intégration de la caméra dans Home Assistant | Recommandé | **Imou** ou **Reolink** : orientation, positions, confidentialité, détections, sirène, maintenance (associées automatiquement). |
 | **go2rtc** + carte **WebRTC Camera** ([AlexxIT, HACS](https://github.com/AlexxIT/WebRTC)) | Recommandé | Direct instantané et une seule connexion par caméra. Sans eux, SENTINEL utilise le HLS (quelques secondes de retard). |
@@ -183,7 +218,7 @@ Ils sont remplis automatiquement lors de l'association.
 Au démarrage, SENTINEL installe sa carte dans `/config/www/sentinel/`.
 
 1. **Paramètres → Tableaux de bord → ⋮ → Ressources → Ajouter une ressource**
-   URL `/local/sentinel/sentinel-vms-card.js?v=0.9.3`, type **Module JavaScript**.
+   URL `/local/sentinel/sentinel-vms-card.js?v=1.0.0`, type **Module JavaScript**.
 2. Sur un tableau de bord : **Modifier → Ajouter une carte → SENTINEL VMS**. Tout se règle visuellement :
    - **Carte** : direct, dernières détections, raccourcis ; un toucher ouvre la caméra en HD avec ses commandes ;
    - **Application complète** : SENTINEL entier dans le tableau de bord (idéal sur une tablette murale).
@@ -222,7 +257,9 @@ Toute action définitive (suppression, redémarrage, sirène, alarme) demande **
 
 | Données | Emplacement | Conservation |
 |---|---|---|
-| Enregistrement continu | `/data/recordings` (segments MP4 de 5 min) | 1 à 90 jours |
+| Enregistrement (continu ou sur mouvement) | `/data/recordings`, ou un dossier de `/media` (disque, NAS) | 1 à 90 jours |
+| Copie distante (facultative) | S3 ou SFTP de votre choix | 1 à 365 jours |
+| Exports MP4 | `/data/exports` | 24 h |
 | Détections (images, clips, analyses) | `/data/events` | 1 à 365 jours |
 | **Coffre-fort** | `/data/vault` | **Illimitée** (suppression manuelle uniquement) |
 | Réglages, secrets, journal | `/data/sentinel.db` (SQLite) | — |
@@ -231,7 +268,9 @@ Toute action définitive (suppression, redémarrage, sirène, alarme) demande **
 - Les vidéos ne sont servies qu'au travers de l'Ingress de Home Assistant, donc à un compte connecté.
 - Le code du coffre-fort est stocké salé et haché (PBKDF2), et chaque tentative erronée est ralentie.
 - Les images envoyées à l'IA sont supprimées après l'analyse.
-- Accès accordés : `homeassistant_api` (états et commandes), `media` (pièces jointes de l'IA et des notifications), `homeassistant_config` (installation de la carte).
+- Les identifiants S3 / SFTP restent sur le serveur et sont transmis à curl par l'entrée standard, jamais en ligne de commande.
+- Les enregistrements ne sont pas inclus dans les sauvegardes de Home Assistant (trop volumineux) ; le coffre-fort et les réglages le sont.
+- Accès accordés : `homeassistant_api` (états et commandes), `hassio_api` (réseau local, pour la recherche des caméras), `media` (enregistrements, pièces jointes de l'IA et des notifications), `homeassistant_config` (installation de la carte).
 
 ## Dépannage
 
@@ -255,13 +294,20 @@ Le flux HD est sans doute en H.265, que certains navigateurs ne lisent pas. SENT
 Vérifiez qu'une entité <code>ai_task</code> existe dans Home Assistant et qu'elle est cochée dans Réglages → Détection et IA, puis touchez « Réanalyser » sur une détection.
 </details>
 
+## Soutenir le projet
+
+SENTINEL est gratuit et libre. S'il vous rend service, un café fait toujours plaisir et aide à le faire avancer ☕
+
+<a href="https://buymeacoffee.com/allsecu"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="48"></a>
+
+Vous pouvez aussi aider en signalant un problème ou en proposant une idée dans les [issues](https://github.com/nktine/sentinel-vms/issues), ou en mettant une ⭐ au dépôt.
+
 ## Feuille de route
 
-- Caméras de toutes marques (RTSP ou ONVIF générique, caméras déjà présentes dans Home Assistant).
-- Choix et réglage des moteurs IA depuis la page Réglages, avec reprise des intégrations existantes.
+- Pilotage PTZ par ONVIF pour les caméras absentes de Home Assistant.
 - Assistant de premier démarrage, ajout automatique de la carte au tableau de bord.
+- Recherche dans les archives par type de détection et par zone.
 - Interface multilingue.
-- Relecture synchronisée de plusieurs caméras.
 
 ## Structure du dépôt
 
@@ -275,6 +321,9 @@ sentinel-vms/
 └── app/
     ├── main.py            API web
     ├── engine.py          flux, enregistrement, détections, IA, coffre-fort
+    ├── motion.py          détection intégrée (zones, masques, lignes)
+    ├── onvif.py           recherche réseau et lecture ONVIF des flux
+    ├── storage.py         enregistrement sur mouvement, copie S3 / SFTP
     ├── ha.py              pont vers Home Assistant
     ├── store.py           stockage SQLite
     ├── index.html, assets/   interface web

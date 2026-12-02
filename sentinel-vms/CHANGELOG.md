@@ -1,5 +1,17 @@
 # Journal des modifications
 
+## 1.0.0 — Version complète
+- **Recherche des caméras sur le réseau** (Réglages → Caméras → Rechercher) : caméras ONVIF (marque, modèle) et RTSP ; ajout en quelques clics, adresses des flux lues par ONVIF ou d'après la marque (Reolink, Imou, Dahua, Hikvision, Tapo, Axis, Uniview, Amcrest, Foscam, EZVIZ), image vérifiée.
+- **Détection de mouvement intégrée**, sans capteur : zones surveillées, masques de confidentialité, lignes de passage (un sens ou les deux), sensibilité et surface minimale, éditeur sur l'image avec jauge d'activité. État publié dans Home Assistant (`binary_sensor.sentinel_<caméra>_mouvement`).
+- **Enregistrement sur mouvement** par caméra (en plus du continu), secondes gardées avant et après chaque détection.
+- **Stockage** : dossier des enregistrements dans `/media` (disque ou NAS ajouté dans Home Assistant), **copie distante S3 ou SFTP** (détections et coffre-fort, ou tout) avec test et copie immédiate.
+- **Export MP4** d'un passage depuis la Relecture (⬇), sans perte de qualité.
+- **Relecture synchronisée** (⧉ ou touche M) : les autres caméras suivent en vignettes à la même seconde.
+- **Mur d'écrans** (« Mur » ou touche W) : toutes les caméras en plein écran avec l'heure.
+- **Thème clair**, sombre ou automatique.
+- Licence **Apache 2.0** ; bouton « Buy me a coffee » sur la page du projet.
+- Les enregistrements, flux et exports sont exclus des sauvegardes Home Assistant.
+
 ## 0.9.3 — Prêt à partager
 - Plus aucune caméra imposée à l'installation : une installation neuve démarre vide, avec un bouton « Ajouter une caméra ».
 - Plus de réglages par défaut propres à une installation (moteurs IA, entrée de la TV) : tout est choisi dans les Réglages ou par « Tout configurer ».
