@@ -113,6 +113,7 @@ Direct instantané, relecture synchronisée à la seconde, détection avec zones
 - Images et clip pris sur le flux déjà ouvert : environ 2 s d'images **avant** le mouvement, aucune connexion de plus à la caméra.
 - Analyse par **n'importe quelle entité `ai_task`** de Home Assistant, plusieurs moteurs pouvant se relayer en cas de panne.
 - Résultat structuré : catégorie, nombre de personnes, action, visage, objets, **niveau** (info, attention, alerte), résumé.
+- **Recherche IA** dans les événements, en langage courant : « personne avec un pull bleu hier soir sur le jardin », « livreur avec un colis ». Rien de lourd sur la machine : l'IA note le signalement (vêtements, couleurs, véhicules) de chaque détection, puis la recherche se fait localement.
 - **Notifications** avec image, selon une règle (absence, nuit, alerte), les alertes en priorité haute.
 </details>
 
