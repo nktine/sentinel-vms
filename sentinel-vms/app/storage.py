@@ -276,7 +276,12 @@ def enforce_space(root, now=None):
 def enforce_all():
     total = 0
     for root in store.rec_roots():
-        total += enforce_space(root)
+        try:
+            total += enforce_space(root)
+        except OSError as exc:
+            log.warning("Rotation %s : %s", root, exc)
+            if root.is_relative_to(store.PI_SD_MOUNT):
+                store.pi_sd_failed(type(exc).__name__)
     return total
 
 

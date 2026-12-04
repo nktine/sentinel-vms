@@ -570,7 +570,53 @@ def usb_disks():
 # Home Assistant ne monte pas la carte SD du lecteur intégré au Pi : SENTINEL la monte lui-même (config.yaml :
 # devices /dev/mmcblk0p1, privilège SYS_ADMIN). Jamais la carte de démarrage de Home Assistant (étiquettes hassos-*).
 PI_SD_MOUNT = Path(os.getenv("SENTINEL_PI_SD_MOUNT", "/mnt/sentinel-sd"))
-PI_SD_STATE = {"device": "", "label": "", "fs": "", "error": ""}
+PI_SD_STATE = {"device": "", "label": "", "fs": "", "error": "", "failed_at": 0.0}
+PI_SD_RETRY = 3600  # après une erreur de lecture / écriture, la carte est laissée de côté 1 h
+
+
+def _healthy(root):
+    """Le dossier se lit et s'écrit (une carte abîmée ou contrefaite renvoie des erreurs d'entrée / sortie)."""
+    try:
+        os.listdir(root)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return _writable(root)
+
+
+def _umount(path):
+    import subprocess
+    r = subprocess.run(["umount", str(path)], capture_output=True, timeout=20)
+    if r.returncode != 0:
+        subprocess.run(["umount", "-l", str(path)], capture_output=True, timeout=20)
+
+
+def pi_sd_failed(reason):
+    """Erreur sur la carte SD du Pi : on la démonte et on la laisse de côté un moment (pas de remontage en boucle)."""
+    import time as _t
+    if os.path.ismount(PI_SD_MOUNT):
+        try:
+            _umount(PI_SD_MOUNT)
+        except Exception:
+            pass
+    first = not PI_SD_STATE.get("failed_at")
+    PI_SD_STATE.update(error=reason, failed_at=_t.time())
+    reset_root()
+    if first:
+        event("storage_error", f"Carte SD du Raspberry Pi en erreur ({reason}) : laissée de côté. Vérifiez-la ou "
+                               "remplacez-la (une carte contrefaite annonce plus de capacité qu'elle n'en a).")
+    log.warning("Carte SD du Pi en erreur : %s", reason)
+
+
+def count_archives():
+    n = 0
+    for root in rec_roots():
+        try:
+            n += sum(1 for _ in root.rglob("*.mp4"))
+        except OSError:
+            continue
+    return n
 SYSTEM_LABELS = ("hassos", "config", "boot")
 
 
@@ -592,14 +638,18 @@ def pi_sd_card():
     """Monte la carte SD du Pi (si présente et utilisable) et renvoie son dossier, sinon None."""
     import glob
     import subprocess
+    import time as _t
     devs = sorted(glob.glob("/dev/mmcblk[0-9]p[0-9]*"))
     if not devs:
-        PI_SD_STATE.update(device="", error="Aucune carte SD dans le Pi")
+        PI_SD_STATE.update(device="", error="Aucune carte SD dans le Pi", failed_at=0.0)
+        return None
+    if PI_SD_STATE.get("failed_at") and _t.time() - PI_SD_STATE["failed_at"] < PI_SD_RETRY:
         return None
     if os.path.ismount(PI_SD_MOUNT):
-        if _writable(PI_SD_MOUNT / "sentinel"):
+        if _healthy(PI_SD_MOUNT / "sentinel"):
             return PI_SD_MOUNT
-        subprocess.run(["umount", "-l", str(PI_SD_MOUNT)], capture_output=True, timeout=10)  # carte retirée ou en erreur
+        pi_sd_failed("erreur de lecture / écriture")
+        return None
     for dev in devs:
         info = _blkid(dev)
         label, fs = info.get("LABEL", ""), info.get("TYPE", "")
@@ -617,12 +667,14 @@ def pi_sd_card():
             PI_SD_STATE.update(device=dev, label=label, fs=fs, error=(r.stderr or "montage refusé").strip()[:160])
             log.warning("Carte SD du Pi %s : %s", dev, PI_SD_STATE["error"])
             continue
-        if _writable(PI_SD_MOUNT / "sentinel"):
-            PI_SD_STATE.update(device=dev, label=label, fs=fs, error="")
+        if _healthy(PI_SD_MOUNT / "sentinel"):
+            PI_SD_STATE.update(device=dev, label=label, fs=fs, error="", failed_at=0.0)
             log.info("Carte SD du Pi montée : %s (%s, %s)", dev, label or "sans nom", fs)
             return PI_SD_MOUNT
-        subprocess.run(["umount", "-l", str(PI_SD_MOUNT)], capture_output=True, timeout=10)
-        PI_SD_STATE.update(device=dev, label=label, fs=fs, error="Carte en lecture seule")
+        _umount(PI_SD_MOUNT)
+        PI_SD_STATE.update(device=dev, label=label, fs=fs)
+        pi_sd_failed("carte illisible ou en lecture seule")
+        return None
     return None
 
 
@@ -745,8 +797,11 @@ def rec_roots():
         if p not in out and p.is_dir():
             out.append(p)
     p = PI_SD_MOUNT / "sentinel"
-    if p not in out and os.path.ismount(PI_SD_MOUNT) and p.is_dir():
-        out.append(p)
+    try:
+        if p not in out and os.path.ismount(PI_SD_MOUNT) and p.is_dir():
+            out.append(p)
+    except OSError:
+        pass
     if RECORDINGS not in out:
         out.append(RECORDINGS)
     return out
@@ -757,11 +812,15 @@ def archive_files(camera_id):
     seen, files = set(), []
     for root in rec_roots():
         folder = root / camera_id
-        if folder.is_dir():
-            for f in folder.glob("*.mp4"):
-                if f.name not in seen:
-                    seen.add(f.name)
-                    files.append(f)
+        try:
+            if folder.is_dir():
+                for f in folder.glob("*.mp4"):
+                    if f.name not in seen:
+                        seen.add(f.name)
+                        files.append(f)
+        except OSError as exc:
+            if root.is_relative_to(PI_SD_MOUNT):
+                pi_sd_failed(type(exc).__name__)
     return sorted(files, key=lambda f: f.name)
 
 
