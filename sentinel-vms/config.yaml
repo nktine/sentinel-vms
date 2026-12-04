@@ -14,6 +14,12 @@ ingress_port: 8099
 ingress_stream: true
 homeassistant_api: true
 hassio_api: true
+# carte SD du lecteur intégré au Raspberry Pi : Home Assistant ne la monte pas, SENTINEL la monte lui-même
+devices:
+  - /dev/mmcblk0p1
+privileged:
+  - SYS_ADMIN
+apparmor: false
 map:
   - type: media
     read_only: false

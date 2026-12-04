@@ -1362,17 +1362,17 @@ function renderSettings() {
     const folders = [["", "— choisir —"], ...X.folders.map((f) => [f, f])];
     if (st.path && !X.folders.includes(st.path)) folders.push([st.path, st.path]);
     const target = X.target || st.target || (st.path ? "folder" : "auto");
-    const kindTxt = { usb: "Disque USB", folder: "Dossier / partage réseau", local: "Disque de Home Assistant", camera_sd: "Cartes SD des caméras" };
+    const kindTxt = { usb: "Disque USB", pi_sd: "Carte SD du Raspberry Pi", folder: "Dossier / partage réseau", local: "Disque de Home Assistant", camera_sd: "Cartes SD des caméras" };
     const usb = X.usb || [];
     const now = X.kind ? `<div class="assist ${X.kind === "camera_sd" || X.fallback ? "warn" : ""}" style="margin:0 0 12px"><div><b>En service : ${esc(X.label || kindTxt[X.kind] || "")}</b><span>${
-      X.kind === "camera_sd" ? `${esc(X.reason || "")} : SENTINEL n'enregistre pas en continu, ce sont les cartes SD des caméras qui enregistrent (relecture via « Carte SD »). Les détections et le coffre-fort restent gardés.`
+      X.kind === "camera_sd" ? `${esc(X.reason || "")} : enregistrement continu en pause, rien n'est écrit sur le disque de Home Assistant (les cartes SD des caméras, elles, continuent). Les détections et le coffre-fort restent gardés.`
       : `${esc(X.root)}${X.disk ? ` · ${gb(X.disk.free)} libres sur ${gb(X.disk.total)} · rotation sous ${gb(X.disk.min_free)} libres` : ""}${X.reason ? ` · ${esc(X.reason)}` : ""}`}</span></div></div>` : "";
     const sdRows = (X.sd || []).map((d) => `<div class="testline"><span class="pill ${d.overwrite ? "good" : d.overwrite === false ? "bad" : ""}">${d.overwrite ? "✓" : d.overwrite === false ? "✕" : "?"}</span><span><b>${esc(d.name)}</b> · ${esc(d.message)}</span></div>`).join("");
-    html = `${step(1, "Où enregistrer", "En automatique, SENTINEL enregistre sur le disque dur branché en USB sur Home Assistant dès qu'il le voit (monté automatiquement sous /media). Sans disque, il passe au secours choisi.")}
+    html = `${step(1, "Où enregistrer", "En automatique : le disque dur USB branché sur Home Assistant en priorité, sinon la carte SD insérée dans le Raspberry Pi (montée par SENTINEL), sinon le secours choisi. Dans tous les cas, les plus anciennes vidéos sont écrasées quand le support est presque plein.")}
       ${now}
-      ${radios("storage.target", target, [["auto", "Automatique", usb.length ? `Disque détecté : ${usb.map((d) => `${d.label} (${gb(d.free)} libres)`).join(", ")}` : "Disque USB en priorité, sinon le secours."], ["folder", "Dossier choisi", "Partage réseau (NAS en SMB/NFS) ajouté dans Home Assistant, usage « Média »."], ["local", "Disque de Home Assistant", "Déconseillé : partage le disque du système (20 % toujours gardés libres)."]])}
-      <div class="sub">Sans disque USB</div>
-      ${radios("storage.fallback", st.fallback || "camera_sd", [["camera_sd", "Cartes SD des caméras", "Rien sur le disque de Home Assistant : chaque caméra enregistre sur sa carte SD et écrase les plus anciennes vidéos quand elle est pleine."], ["local", "Disque de Home Assistant", "Avec rotation, 20 % toujours gardés libres."]])}
+      ${radios("storage.target", target, [["auto", "Automatique", `${usb.length ? `Disque USB : ${usb.map((d) => `${esc(d.label)} (${gb(d.free)} libres)`).join(", ")}` : "Aucun disque USB"} · ${X.pi_sd?.device && !X.pi_sd.error ? `carte SD du Pi : ${esc(X.pi_sd.label || X.pi_sd.device)}` : "carte SD du Pi : " + esc(X.pi_sd?.error || "non utilisée")}`], ["folder", "Dossier choisi", "Partage réseau (NAS en SMB/NFS) ajouté dans Home Assistant, usage « Média »."], ["local", "Disque de Home Assistant", "Déconseillé : partage le disque du système (20 % toujours gardés libres)."]])}
+      <div class="sub">Ni disque USB ni carte SD dans le Pi</div>
+      ${radios("storage.fallback", st.fallback || "camera_sd", [["camera_sd", "Pause", "Rien sur le disque de Home Assistant ; les caméras gardent leur propre carte SD."], ["local", "Disque de Home Assistant", "Avec rotation, 20 % toujours gardés libres."]])}
       <div class="form" style="margin-top:12px"><label class="field"><span>Dossier (mode « Dossier choisi »)</span><select name="storage.path">${folders.map(([v, l]) => `<option value="${esc(v)}" ${v === (st.path || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
         ${fld("Garder les enregistrements (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="0" max="365"', hint: "0 = jusqu'à ce que le disque soit plein" })}
         ${fld("Espace libre minimum (%)", "storage.min_free_percent", st.min_free_percent ?? 10, { type: "number", attrs: 'min="3" max="50"', hint: "En dessous, les plus anciennes vidéos sont écrasées" })}

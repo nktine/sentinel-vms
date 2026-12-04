@@ -92,10 +92,10 @@ DEFAULT_SETTINGS = {
     "theme": "dark",                # dark | light | auto
     # stockage : dossier des enregistrements et copie distante (S3, SFTP)
     "storage": {
-        # auto : disque USB branché sur Home Assistant en priorité, sinon le secours (« fallback »)
+        # auto : disque USB branché sur Home Assistant en priorité, puis la carte SD du Pi, sinon le secours (« fallback »)
         # folder : le dossier « path » ; local : le disque de Home Assistant (avec rotation)
         "target": "",               # "" = auto (ou folder si un dossier a déjà été choisi)
-        "fallback": "camera_sd",    # sans disque USB : camera_sd (cartes SD des caméras) | local
+        "fallback": "camera_sd",    # ni disque USB ni carte SD du Pi : camera_sd (pause, rien sur le SSD) | local
         "min_free_percent": 10,     # rotation : on efface les plus anciens enregistrements sous ce seuil d'espace libre
         "sd_overwrite": True,       # cartes SD Reolink : écraser les plus anciens enregistrements quand la carte est pleine
         "path": "",                 # dossier sous /media (partage réseau monté par Home Assistant), mode folder
@@ -555,7 +555,7 @@ def usb_disks():
         if dev in (base_dev, data_dev):
             continue
         source, fs = mounts.get(str(d), ("", ""))
-        if fs in NET_FS or (fs and fs not in DISK_FS):
+        if fs in NET_FS or (fs and fs not in DISK_FS) or "mmcblk" in os.path.realpath(source or "/"):
             continue
         try:
             u = _sh.disk_usage(d)
@@ -564,6 +564,66 @@ def usb_disks():
         out.append({"path": str(d), "label": d.name, "fs": fs or "?", "device": source,
                     "total": u.total, "free": u.free})
     return sorted(out, key=lambda x: -x["free"])
+
+
+# ---------- carte SD du Raspberry Pi ----------
+# Home Assistant ne monte pas la carte SD du lecteur intégré au Pi : SENTINEL la monte lui-même (config.yaml :
+# devices /dev/mmcblk0p1, privilège SYS_ADMIN). Jamais la carte de démarrage de Home Assistant (étiquettes hassos-*).
+PI_SD_MOUNT = Path(os.getenv("SENTINEL_PI_SD_MOUNT", "/mnt/sentinel-sd"))
+PI_SD_STATE = {"device": "", "label": "", "fs": "", "error": ""}
+SYSTEM_LABELS = ("hassos", "config", "boot")
+
+
+def _blkid(dev):
+    import subprocess
+    try:
+        out = subprocess.run(["blkid", dev], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    info = {}
+    for part in out.split()[1:]:
+        if "=" in part:
+            k, v = part.split("=", 1)
+            info[k.upper()] = v.strip('"')
+    return info
+
+
+def pi_sd_card():
+    """Monte la carte SD du Pi (si présente et utilisable) et renvoie son dossier, sinon None."""
+    import glob
+    import subprocess
+    devs = sorted(glob.glob("/dev/mmcblk[0-9]p[0-9]*"))
+    if not devs:
+        PI_SD_STATE.update(device="", error="Aucune carte SD dans le Pi")
+        return None
+    if os.path.ismount(PI_SD_MOUNT):
+        if _writable(PI_SD_MOUNT / "sentinel"):
+            return PI_SD_MOUNT
+        subprocess.run(["umount", "-l", str(PI_SD_MOUNT)], capture_output=True, timeout=10)  # carte retirée ou en erreur
+    for dev in devs:
+        info = _blkid(dev)
+        label, fs = info.get("LABEL", ""), info.get("TYPE", "")
+        if label.lower().startswith(SYSTEM_LABELS) or fs in ("squashfs", "erofs", "swap", ""):
+            continue
+        try:
+            if os.stat(dev).st_rdev == DATA.stat().st_dev:
+                continue  # disque de Home Assistant
+        except OSError:
+            continue
+        PI_SD_MOUNT.mkdir(parents=True, exist_ok=True)
+        opts = "rw,noatime" + (",uid=0,gid=0,umask=077,utf8" if fs in ("vfat", "exfat") else "")
+        r = subprocess.run(["mount", "-t", fs, "-o", opts, dev, str(PI_SD_MOUNT)], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            PI_SD_STATE.update(device=dev, label=label, fs=fs, error=(r.stderr or "montage refusé").strip()[:160])
+            log.warning("Carte SD du Pi %s : %s", dev, PI_SD_STATE["error"])
+            continue
+        if _writable(PI_SD_MOUNT / "sentinel"):
+            PI_SD_STATE.update(device=dev, label=label, fs=fs, error="")
+            log.info("Carte SD du Pi montée : %s (%s, %s)", dev, label or "sans nom", fs)
+            return PI_SD_MOUNT
+        subprocess.run(["umount", "-l", str(PI_SD_MOUNT)], capture_output=True, timeout=10)
+        PI_SD_STATE.update(device=dev, label=label, fs=fs, error="Carte en lecture seule")
+    return None
 
 
 def storage_target_cfg(st=None):
@@ -575,7 +635,8 @@ def storage_target_cfg(st=None):
 def rec_target(force=False):
     """Où enregistrer maintenant : {kind, root, label, reason}.
     kind = usb (disque branché) | folder (dossier ou partage réseau) | local (disque de Home Assistant)
-         | camera_sd (pas d'enregistrement SENTINEL : ce sont les cartes SD des caméras qui enregistrent)."""
+         | pi_sd (carte SD du Raspberry Pi) | camera_sd (pas d'enregistrement SENTINEL : seules les cartes SD des
+         caméras enregistrent)."""
     import time as _t
     if not force and _ROOT["target"] is not None and _t.monotonic() - _ROOT["at"] < 30:
         return _ROOT["target"]
@@ -602,12 +663,18 @@ def rec_target(force=False):
                 res = {"kind": "usb", "root": root, "label": f"Disque {d['label']}"}
                 break
         if not res:
-            reason = "Aucun disque USB détecté"
+            sd = pi_sd_card()
+            if sd:
+                res = {"kind": "pi_sd", "root": sd / "sentinel",
+                       "label": f"Carte SD du Raspberry Pi ({PI_SD_STATE['label'] or PI_SD_STATE['device']})",
+                       }
+        if not res:
+            reason = "Ni disque USB ni carte SD utilisable dans le Pi" + (f" ({PI_SD_STATE['error']})" if PI_SD_STATE.get("error") else "")
     if not res:
         if st.get("fallback") == "local":
             res = {"kind": "local", "root": RECORDINGS, "label": "Disque de Home Assistant"}
         else:
-            res = {"kind": "camera_sd", "root": None, "label": "Cartes SD des caméras"}
+            res = {"kind": "camera_sd", "root": None, "label": "Enregistrement en pause (aucun support)"}
     res["reason"] = reason
     prev = _ROOT["target"]
     if prev is not None and (prev["kind"], prev["root"]) != (res["kind"], res["root"]):
@@ -677,6 +744,9 @@ def rec_roots():
         p = Path(d["path"]) / "sentinel"
         if p not in out and p.is_dir():
             out.append(p)
+    p = PI_SD_MOUNT / "sentinel"
+    if p not in out and os.path.ismount(PI_SD_MOUNT) and p.is_dir():
+        out.append(p)
     if RECORDINGS not in out:
         out.append(RECORDINGS)
     return out

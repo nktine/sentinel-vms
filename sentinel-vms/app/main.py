@@ -1339,7 +1339,7 @@ def storage_status():
         except OSError:
             disk = None
     return {"root": str(root) if root else "", "kind": t["kind"], "label": t["label"], "reason": t.get("reason", ""),
-            "target": store.storage_target_cfg(cfg), "usb": store.usb_disks(), "rotation": storage.ROTATION,
+            "target": store.storage_target_cfg(cfg), "usb": store.usb_disks(), "pi_sd": store.PI_SD_STATE, "rotation": storage.ROTATION,
             "sd": list(storage.SD_STATE.values()),
             "wanted": cfg.get("path") or "", "fallback": bool(t.get("reason")),
             "disk": disk, "folders": _media_folders(), "curl": storage.curl_ok(),
