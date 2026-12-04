@@ -1,5 +1,9 @@
 # Journal des modifications
 
+## 1.2.1 — Carte SD du Pi en erreur
+- Une carte SD du Pi qui renvoie des erreurs de lecture / écriture (carte abîmée ou contrefaite) est démontée et laissée de côté 1 h, avec un message dans le journal, au lieu de bloquer SENTINEL ; l'enregistrement passe au secours.
+- Plus de double montage de la carte ; le panneau Serveur et la rétention résistent à un support en erreur.
+
 ## 1.2.0 — Disque USB en priorité, rotation automatique
 - **Priorité au disque dur USB** branché sur Home Assistant, détecté automatiquement ; **sinon la carte SD du Raspberry Pi**, que SENTINEL monte lui-même (Home Assistant ne le fait pas ; la carte de démarrage n'est jamais utilisée) ; sinon pause (rien sur le disque de Home Assistant) ou disque de Home Assistant au choix. Bascule automatique au branchement / retrait, notée dans le journal. L'application demande désormais l'accès à `/dev/mmcblk0p1` et le privilège de montage.
 - **Rotation** : sous le seuil d'espace libre (10 % par défaut, réglable), les plus anciennes vidéos sont effacées pour laisser la place aux nouvelles. Les 6 dernières heures, les détections et le coffre-fort sont protégés. Disque de Home Assistant : 20 % toujours libres, enregistrement suspendu si besoin.

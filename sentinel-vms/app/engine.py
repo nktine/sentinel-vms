@@ -401,9 +401,14 @@ async def start_recording(c, quiet=False):
     root = store.rec_target()["root"]
     if root is None:
         return  # pas de disque : ce sont les cartes SD des caméras qui enregistrent
-    await asyncio.to_thread(storage.enforce_space, root)
-    outdir = root / c["id"]
-    outdir.mkdir(parents=True, exist_ok=True)
+    try:
+        await asyncio.to_thread(storage.enforce_space, root)
+        outdir = root / c["id"]
+        outdir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if root.is_relative_to(store.PI_SD_MOUNT):
+            store.pi_sd_failed(type(exc).__name__)
+        raise
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", capture_url(c, hd=True),
             "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment",
             "-segment_time", "60" if store.record_mode(c) == "motion" else "300",
@@ -980,13 +985,18 @@ async def slow_loop():
                 for root in store.rec_roots():
                     d = days if days > 0 else (0 if root == active or root != store.RECORDINGS else 7)
                     cutoff = time.time() - d * 86400 if d else None
-                    for f in root.rglob("*.mp4"):
-                        try:
-                            st = f.stat()
-                        except OSError:
-                            continue
-                        if (cutoff and st.st_mtime < cutoff) or (st.st_size == 0 and st.st_mtime < time.time() - 600):
-                            f.unlink(missing_ok=True)
+                    try:
+                        for f in root.rglob("*.mp4"):
+                            try:
+                                st = f.stat()
+                            except OSError:
+                                continue
+                            if (cutoff and st.st_mtime < cutoff) or (st.st_size == 0 and st.st_mtime < time.time() - 600):
+                                f.unlink(missing_ok=True)
+                    except OSError as exc:
+                        log.warning("Rétention %s : %s", root, exc)
+                        if root.is_relative_to(store.PI_SD_MOUNT):
+                            store.pi_sd_failed(type(exc).__name__)
                 store.purge_incidents(int(cfg["incident_retention_days"]))
                 for f in EXPORTS.glob("*.mp4") if EXPORTS.exists() else []:
                     if f.stat().st_mtime < time.time() - 86400:

@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -515,7 +515,7 @@ def status():
             "configured_count": sum(1 for c in cams if store.configured(c)),
             "live_count": sum(1 for k in engine.PROCESSES if k.startswith("live:") and engine.running(k)),
             "recording_count": sum(1 for c in cams if engine.running("record:" + c["id"])),
-            "archive_count": sum(1 for _ in store.rec_root().rglob("*.mp4")),
+            "archive_count": store.count_archives(),
             "ffmpeg": engine.ffmpeg_ok(), "home_assistant": ha.available(), "guest": guest_mode(),
             "disk": engine.disk(), "vault": store.vault_usage()}
 
