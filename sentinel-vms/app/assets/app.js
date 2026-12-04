@@ -1359,14 +1359,25 @@ function renderSettings() {
     if (!S.stor) api("api/storage").then((x) => { S.stor = x; if (S.stab === "storage") renderSettings(); }).catch(() => { S.stor = { folders: [] }; });
     const X = S.stor || { folders: [], remote: {} }; const st = s.storage || { remote: {} }; const rm = st.remote || {};
     const gb = (b) => (b / 1e9).toFixed(b > 1e11 ? 0 : 1) + " Go";
-    const folders = [["", "Disque de SENTINEL (Home Assistant)"], ...X.folders.map((f) => [f, f])];
+    const folders = [["", "— choisir —"], ...X.folders.map((f) => [f, f])];
     if (st.path && !X.folders.includes(st.path)) folders.push([st.path, st.path]);
-    html = `${step(1, "Où enregistrer", "Disque de Home Assistant, ou partage réseau (NAS en SMB ou NFS) ajouté dans Home Assistant : Paramètres → Système → Stockage → Ajouter un stockage réseau, usage « Média ». Il apparaît alors ici sous /media.")}
-      <div class="form"><label class="field"><span>Dossier des enregistrements</span><select name="storage.path">${folders.map(([v, l]) => `<option value="${esc(v)}" ${v === (st.path || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-        <small class="hint">${X.root ? `En service : ${esc(X.root)}${X.disk ? ` · ${gb(X.disk.free)} libres sur ${gb(X.disk.total)}` : ""}` : "…"}</small></label>
-        ${fld("Garder les enregistrements (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="1" max="90"' })}
+    const target = X.target || st.target || (st.path ? "folder" : "auto");
+    const kindTxt = { usb: "Disque USB", pi_sd: "Carte SD du Raspberry Pi", folder: "Dossier / partage réseau", local: "Disque de Home Assistant", camera_sd: "Cartes SD des caméras" };
+    const usb = X.usb || [];
+    const now = X.kind ? `<div class="assist ${X.kind === "camera_sd" || X.fallback ? "warn" : ""}" style="margin:0 0 12px"><div><b>En service : ${esc(X.label || kindTxt[X.kind] || "")}</b><span>${
+      X.kind === "camera_sd" ? `${esc(X.reason || "")} : enregistrement continu en pause, rien n'est écrit sur le disque de Home Assistant (les cartes SD des caméras, elles, continuent). Les détections et le coffre-fort restent gardés.`
+      : `${esc(X.root)}${X.disk ? ` · ${gb(X.disk.free)} libres sur ${gb(X.disk.total)} · rotation sous ${gb(X.disk.min_free)} libres` : ""}${X.reason ? ` · ${esc(X.reason)}` : ""}`}</span></div></div>` : "";
+    const sdRows = (X.sd || []).map((d) => `<div class="testline"><span class="pill ${d.overwrite ? "good" : d.overwrite === false ? "bad" : ""}">${d.overwrite ? "✓" : d.overwrite === false ? "✕" : "?"}</span><span><b>${esc(d.name)}</b> · ${esc(d.message)}</span></div>`).join("");
+    html = `${step(1, "Où enregistrer", "En automatique : le disque dur USB branché sur Home Assistant en priorité, sinon la carte SD insérée dans le Raspberry Pi (montée par SENTINEL), sinon le secours choisi. Dans tous les cas, les plus anciennes vidéos sont écrasées quand le support est presque plein.")}
+      ${now}
+      ${radios("storage.target", target, [["auto", "Automatique", `${usb.length ? `Disque USB : ${usb.map((d) => `${esc(d.label)} (${gb(d.free)} libres)`).join(", ")}` : "Aucun disque USB"} · ${X.pi_sd?.device && !X.pi_sd.error ? `carte SD du Pi : ${esc(X.pi_sd.label || X.pi_sd.device)}` : "carte SD du Pi : " + esc(X.pi_sd?.error || "non utilisée")}`], ["folder", "Dossier choisi", "Partage réseau (NAS en SMB/NFS) ajouté dans Home Assistant, usage « Média »."], ["local", "Disque de Home Assistant", "Déconseillé : partage le disque du système (20 % toujours gardés libres)."]])}
+      <div class="sub">Ni disque USB ni carte SD dans le Pi</div>
+      ${radios("storage.fallback", st.fallback || "camera_sd", [["camera_sd", "Pause", "Rien sur le disque de Home Assistant ; les caméras gardent leur propre carte SD."], ["local", "Disque de Home Assistant", "Avec rotation, 20 % toujours gardés libres."]])}
+      <div class="form" style="margin-top:12px"><label class="field"><span>Dossier (mode « Dossier choisi »)</span><select name="storage.path">${folders.map(([v, l]) => `<option value="${esc(v)}" ${v === (st.path || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+        ${fld("Garder les enregistrements (jours)", "retention_days", s.retention_days, { type: "number", attrs: 'min="0" max="365"', hint: "0 = jusqu'à ce que le disque soit plein" })}
+        ${fld("Espace libre minimum (%)", "storage.min_free_percent", st.min_free_percent ?? 10, { type: "number", attrs: 'min="3" max="50"', hint: "En dessous, les plus anciennes vidéos sont écrasées" })}
         ${fld("Garder les détections et clips (jours)", "incident_retention_days", s.incident_retention_days, { type: "number", attrs: 'min="1" max="365"' })}</div>
-      ${X.fallback ? '<div class="assist warn" style="margin-top:12px"><div><b>Dossier indisponible</b><span>Le dossier choisi ne répond pas (NAS éteint ou non monté) : SENTINEL enregistre en attendant sur son propre disque.</span></div></div>' : ""}
+      ${X.rotation?.last ? `<p class="muted" style="margin:10px 0 0;font-size:12px">Dernière rotation ${esc(ago(X.rotation.last))} · ${X.rotation.removed} vidéo(s) écrasée(s) depuis le démarrage.</p>` : ""}
       ${step(2, "Enregistrement sur mouvement", "Pour les caméras réglées « Sur mouvement » (Réglages → Caméras) : secondes gardées autour de chaque détection.")}
       <div class="form">${fld("Secondes avant", "storage.motion_pre", st.motion_pre ?? 10, { type: "number", attrs: 'min="0" max="120"' })}${fld("Secondes après", "storage.motion_post", st.motion_post ?? 30, { type: "number", attrs: 'min="5" max="600"' })}</div>
       ${step(3, "Copie distante", "Une copie hors de la maison, en cas de vol ou de panne : S3 (Amazon, Backblaze, Wasabi, MinIO…) ou SFTP (NAS, serveur).")}
@@ -1377,7 +1388,9 @@ function renderSettings() {
       <div class="sub">Que copier ?</div>
       ${radios("storage.remote.what", rm.what || "events", [["events", "Détections et coffre-fort", "Clips, images et vidéos protégées : peu de données."], ["all", "Tout", "Aussi l'enregistrement continu : prévoir une bonne connexion."]])}
       <div class="testline">${X.remote?.last_error ? `<span class="pill bad">✕</span><span>${esc(X.remote.last_error)}</span>` : X.remote?.last_ok ? `<span class="pill good">✓</span><span>Dernière copie ${esc(ago(X.remote.last_ok))} · ${X.remote.count || 0} fichier(s) copiés${X.remote.pending ? ` · ${X.remote.pending} en attente` : ""}</span>` : '<span class="muted">Enregistrez, puis testez la destination.</span>'}<span class="spacer"></span><button type="button" class="btn" data-rtest>Tester</button><button type="button" class="btn" data-rsync>Copier maintenant</button></div>
-      ${step(4, "Carte SD des caméras", "")}
+      ${step(4, "Carte SD des caméras", "Les cartes SD servent de secours et de relecture. SENTINEL vérifie toutes les 6 h que les caméras Reolink écrasent les plus anciens enregistrements quand la carte est pleine (adresse et identifiants de la caméra nécessaires).")}
+      <div class="opts">${toggle("Écrasement automatique des cartes SD", "Activé sur la caméra si besoin, par son API locale.", "storage.sd_overwrite", st.sd_overwrite !== false)}</div>
+      ${sdRows}<div class="testline"><span class="spacer"></span><button type="button" class="btn" data-sdcheck>Vérifier maintenant</button></div>
       <div class="form">${fld("Alerte carte SD au-delà de (%)", "sd_alert_percent", s.sd_alert_percent, { type: "number", attrs: 'min="50" max="100"' })}</div>
       ${step(5, "Relais go2rtc", "Enregistrement, clips et analyses passent par go2rtc de Home Assistant : une seule connexion à chaque caméra.")}
       <div class="opts">${toggle("Utiliser le relais go2rtc", "Recommandé avec les caméras qui acceptent peu de connexions.", "go2rtc.restream", s.go2rtc.restream)}</div>
@@ -1398,7 +1411,7 @@ async function renderVaultPinForm(body) {
 }
 function setPath(o, path, v) { const k = path.split("."); let x = o; while (k.length > 1) { const p = k.shift(); x[p] = x[p] || {}; x = x[p]; } x[k[0]] = v; }
 const LISTS = new Set(["shortcuts", "ha.switches"]);
-const NUMS = new Set(["storage.motion_pre", "storage.motion_post", "storage.remote.retention_days", "port", "nvr_channel", "nvr.port", "analysis.images", "incident_gap_seconds", "clip_seconds", "retention_days", "incident_retention_days", "sd_alert_percent", "privacy.tv_off_minutes"]);
+const NUMS = new Set(["storage.min_free_percent", "storage.motion_pre", "storage.motion_post", "storage.remote.retention_days", "port", "nvr_channel", "nvr.port", "analysis.images", "incident_gap_seconds", "clip_seconds", "retention_days", "incident_retention_days", "sd_alert_percent", "privacy.tv_off_minutes"]);
 function formData(f) {
   const out = {};
   $$("input,select,textarea", f).forEach((el) => {
@@ -1457,6 +1470,8 @@ $("#settingsBody").addEventListener("submit", async (e) => {
 $("#settingsBody").addEventListener("click", async (e) => {
   const rt = e.target.closest("[data-rtest]");
   if (rt) { const f = $("#globalForm"); const d = formData(f).storage?.remote || {}; rt.disabled = true; rt.textContent = "Test…"; try { const r = await post("api/storage/test", d); toast(r.message); } catch (er) { toast(er.message); } rt.disabled = false; rt.textContent = "Tester"; return; }
+  const sdc = e.target.closest("[data-sdcheck]");
+  if (sdc) { sdc.disabled = true; sdc.textContent = "Vérification…"; try { const r = await post("api/storage/sd-check"); S.stor = { ...(S.stor || {}), sd: r.sd }; toast(r.sd.length ? "Cartes SD vérifiées" : "Aucune caméra Reolink"); renderSettings(); } catch (er) { toast(er.message); sdc.disabled = false; sdc.textContent = "Vérifier maintenant"; } return; }
   if (e.target.closest("[data-rsync]")) { try { await post("api/storage/sync"); toast("Copie lancée"); setTimeout(() => { S.stor = null; renderSettings(); }, 4000); } catch (er) { toast(er.message); } return; }
   const mk = e.target.closest("[data-mknight]");
   if (mk) {
