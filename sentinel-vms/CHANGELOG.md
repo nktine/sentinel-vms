@@ -1,5 +1,11 @@
 # Journal des modifications
 
+## 1.3.0 — Home Assistant 2026.12
+- **Carte du tableau de bord pour tous les comptes** : connexion par les nouvelles commandes `supervisor/ingress/*` (Home Assistant 2026.12), utilisables sans compte administrateur ; l'ancienne méthode reste en secours.
+- **Vignettes des enregistrements Reolink** au survol de la frise (source « Carte SD »), fournies par Home Assistant 2026.12.
+- **Usure du SSD** de Home Assistant dans Maintenance ; au-delà de 80 %, alerte et plus aucun enregistrement SENTINEL sur ce disque.
+- **Direct** : l'écran reste allumé pendant le direct et la relecture ; mini-carte de la zone visible quand on zoome.
+
 ## 1.2.1 — Carte SD du Pi en erreur
 - Une carte SD du Pi qui renvoie des erreurs de lecture / écriture (carte abîmée ou contrefaite) est démontée et laissée de côté 1 h, avec un message dans le journal, au lieu de bloquer SENTINEL ; l'enregistrement passe au secours.
 - Plus de double montage de la carte ; le panneau Serveur et la rétention résistent à un support en erreur.

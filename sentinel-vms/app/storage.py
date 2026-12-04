@@ -210,14 +210,37 @@ def on_ha_disk(root):
 
 
 def ha_disk_too_full(root):
-    """Disque de Home Assistant sous le seuil même après rotation : SENTINEL suspend son enregistrement."""
+    """Disque de Home Assistant sous le seuil même après rotation, ou SSD trop usé : SENTINEL suspend son
+    enregistrement sur ce disque."""
     if root is None or not on_ha_disk(root):
         return False
+    if ssd_worn():
+        return True
     try:
         u = shutil.disk_usage(root)
     except OSError:
         return False
     return u.free < min_free_bytes(root, u.total)
+
+
+WEAR_ALERT = 80  # usure du SSD de Home Assistant (%) au-delà de laquelle SENTINEL n'y enregistre plus
+
+
+def check_ssd_wear():
+    """Alerte (une fois) quand le SSD de Home Assistant s'use : SENTINEL arrête alors d'y enregistrer."""
+    from . import ha
+    w = ha.disk_wear()
+    if w is not None and w >= WEAR_ALERT and not ROTATION.get("wear_alerted"):
+        ROTATION["wear_alerted"] = True
+        store.event("storage_error", f"Disque de Home Assistant usé à {w:.0f} % : SENTINEL n'y enregistre plus. "
+                                     "Branchez un disque USB et prévoyez de remplacer le SSD.")
+    return w
+
+
+def ssd_worn():
+    from . import ha
+    w = ha.disk_wear()
+    return w is not None and w >= WEAR_ALERT
 
 
 def min_free_bytes(root, total):

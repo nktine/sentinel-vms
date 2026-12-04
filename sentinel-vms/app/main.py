@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -517,7 +517,7 @@ def status():
             "recording_count": sum(1 for c in cams if engine.running("record:" + c["id"])),
             "archive_count": store.count_archives(),
             "ffmpeg": engine.ffmpeg_ok(), "home_assistant": ha.available(), "guest": guest_mode(),
-            "disk": engine.disk(), "vault": store.vault_usage()}
+            "disk": engine.disk(), "disk_wear": ha.disk_wear(), "vault": store.vault_usage()}
 
 
 @app.get("/api/dashboard")
@@ -1044,6 +1044,24 @@ def _segments(camera_id):
     return out
 
 
+@app.get("/api/replay/sd-thumb")
+async def replay_sd_thumb(camera_id: str, day: str, i: int):
+    """Vignette d'un enregistrement de la carte SD Reolink (fournie par Home Assistant 2026.12 et plus)."""
+    owner_only()
+    c = cam_or_404(camera_id)
+    _, _, d = day_bounds(day)
+    try:
+        files = await ha.reolink_sd_files(c, d.date(), engine.local_tz())
+        if not 0 <= i < len(files) or not files[i].get("thumb"):
+            raise HTTPException(404, "Pas de vignette")
+        data, ctype = await asyncio.to_thread(ha.fetch_thumbnail, files[i]["thumb"])
+    except ha.HAError as exc:
+        raise HTTPException(502, str(exc))
+    if not ctype.startswith("image/"):
+        raise HTTPException(502, "Vignette invalide")
+    return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400"})
+
+
 @app.get("/api/replay")
 async def replay(camera_id: str, day: str):
     owner_only()
@@ -1060,7 +1078,9 @@ async def replay(camera_id: str, day: str):
         # enregistrements présents sur la carte SD de la caméra (frise de la source « Carte SD »)
         try:
             files = await ha.reolink_sd_files(c, d.date(), engine.local_tz())
-            sd = [{"start": f["start"].isoformat(), "end": f["end"].isoformat()} for f in files]
+            sd = [{"start": f["start"].isoformat(), "end": f["end"].isoformat(),
+                   "thumb": f"api/replay/sd-thumb?camera_id={quote(camera_id)}&day={quote(day)}&i={n}" if f.get("thumb") else ""}
+                  for n, f in enumerate(files)]
         except ha.HAError as exc:
             log.info("Carte SD %s illisible via Home Assistant : %s", camera_id, exc)
     return {"day": day, "camera_id": camera_id, "segments": segs, "incidents": incs, "sd_segments": sd}

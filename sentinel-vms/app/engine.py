@@ -433,8 +433,8 @@ async def reconcile_recordings():
     root = (await asyncio.to_thread(store.rec_target))["root"]
     if root is not None and await asyncio.to_thread(storage.ha_disk_too_full, root):
         if not HA_DISK_FULL["on"]:
-            store.event("recording_stopped", "Disque de Home Assistant presque plein : enregistrement continu suspendu "
-                                             "(les cartes SD des caméras prennent le relais)")
+            store.event("recording_stopped", "Disque de Home Assistant presque plein ou usé : enregistrement continu "
+                                             "suspendu sur ce disque")
         HA_DISK_FULL["on"] = True
         root = None
     else:
@@ -974,6 +974,8 @@ async def slow_loop():
                 await asyncio.to_thread(storage.enforce_all)
             if tick % 1440 == 3:  # ~6 h : cartes SD Reolink en écrasement automatique
                 asyncio.create_task(storage.check_sd_overwrite())
+            if tick % 240 == 5:  # ~1 h : usure du SSD de Home Assistant
+                await asyncio.to_thread(storage.check_ssd_wear)
             if tick % 8 == 2:  # ~2 min
                 asyncio.create_task(storage.remote_sync())
             if tick % 20 == 0:  # ~5 min

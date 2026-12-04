@@ -143,27 +143,51 @@
     // ---------- connexion via l'Ingress (session renouvelée toutes les 5 min)
     async _connect() {
       try {
-        const list = await this._hass.callWS({ type: "supervisor/api", endpoint: "/addons", method: "get" });
-        const addons = list.addons || list;
-        const a = addons.find((x) => x.slug === this._config.addon || x.slug.endsWith("_" + this._config.addon));
-        if (!a) throw new Error("Application SENTINEL introuvable");
-        this._slug = a.slug;
-        const info = await this._hass.callWS({ type: "supervisor/api", endpoint: `/addons/${a.slug}/info`, method: "get" });
+        // Home Assistant 2026.12 : supervisor/ingress/* fonctionne aussi pour les comptes non administrateurs
+        // (panneau SENTINEL visible de tous) ; supervisor/api (administrateurs) reste en secours.
+        const panel = Object.values(this._hass.panels || {}).find((p) => {
+          const sl = p && p.config && p.config.ingress;
+          return sl && (sl === this._config.addon || sl.endsWith("_" + this._config.addon));
+        });
+        let info = null;
+        if (panel) {
+          try { info = await this._hass.callWS({ type: "supervisor/ingress/info", slug: panel.config.ingress }); this._newApi = true; }
+          catch { info = null; }
+        }
+        if (!info) {
+          const list = await this._hass.callWS({ type: "supervisor/api", endpoint: "/addons", method: "get" });
+          const addons = list.addons || list;
+          const a = addons.find((x) => x.slug === this._config.addon || x.slug.endsWith("_" + this._config.addon));
+          if (!a) throw new Error("Application SENTINEL introuvable");
+          info = await this._hass.callWS({ type: "supervisor/api", endpoint: `/addons/${a.slug}/info`, method: "get" });
+          this._newApi = false;
+        }
+        this._slug = info.slug;
         if (info.state !== "started") throw new Error("SENTINEL est arrêtée");
         this._base = info.ingress_url.endsWith("/") ? info.ingress_url : info.ingress_url + "/";
         await this._session();
-        clearInterval(this._sessT); this._sessT = setInterval(() => this._session().catch(() => {}), 300000);
+        clearInterval(this._sessT); this._sessT = setInterval(() => this._keepSession().catch(() => {}), 300000);
         this._loop();
       } catch (e) {
         const admin = this._hass.user && this._hass.user.is_admin;
-        this.shadowRoot.getElementById("sub").textContent = this._config.mode === "app" ? (admin ? e.message || "Connexion impossible" : "Cette vue nécessite un compte administrateur.") : "Indisponible";
-        this.shadowRoot.getElementById("grid").innerHTML = `<div class="msg">${esc(admin ? e.message || "Connexion impossible" : "Cette carte nécessite un compte administrateur.")}</div>`;
+        const msg = admin ? e.message || "Connexion impossible" : "SENTINEL n'est pas accessible à ce compte : affichez son panneau à tous les utilisateurs (Paramètres → Applications → SENTINEL).";
+        this.shadowRoot.getElementById("sub").textContent = this._config.mode === "app" ? msg : "Indisponible";
+        this.shadowRoot.getElementById("grid").innerHTML = `<div class="msg">${esc(msg)}</div>`;
         clearTimeout(this._retry); this._retry = setTimeout(() => this._connect(), 30000);
       }
     }
     async _session() {
-      const s = await this._hass.callWS({ type: "supervisor/api", endpoint: "/ingress/session", method: "post" });
+      const s = this._newApi
+        ? await this._hass.callWS({ type: "supervisor/ingress/session", slug: this._slug })
+        : await this._hass.callWS({ type: "supervisor/api", endpoint: "/ingress/session", method: "post" });
+      this._sess = s.session;
       document.cookie = `ingress_session=${s.session};path=/api/hassio_ingress/;SameSite=Strict${location.protocol === "https:" ? ";Secure" : ""}`;
+    }
+    async _keepSession() {
+      if (this._newApi && this._sess) {
+        try { await this._hass.callWS({ type: "supervisor/ingress/validate_session", session: this._sess }); return; } catch { /* nouvelle session */ }
+      }
+      await this._session();
     }
     async _api(path, opts = {}) {
       const r = await fetch(this._base + path, { credentials: "same-origin", ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
