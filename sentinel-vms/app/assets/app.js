@@ -63,12 +63,23 @@ const inField = (e) => { const a = e.composedPath()[0]; return a && (a.isContent
 
 // ---------------------------------------------------------------- navigation
 const TITLES = { live: "Direct", events: "Événements", replay: "Relecture", vault: "Coffre-fort", maintenance: "Maintenance", settings: "Réglages" };
+// écran allumé pendant le direct et la relecture (tablette, téléphone)
+let WAKE = null;
+async function keepAwake() {
+  const want = (S.view === "live" || S.view === "replay") && !document.hidden;
+  try {
+    if (want && !WAKE && navigator.wakeLock) { WAKE = await navigator.wakeLock.request("screen"); WAKE.addEventListener("release", () => { WAKE = null; }); }
+    else if (!want && WAKE) { await WAKE.release(); WAKE = null; }
+  } catch { WAKE = null; }
+}
+document.addEventListener("visibilitychange", keepAwake);
 function go(view) {
   if (S.guest && view !== "live") view = "live";
   S.view = view;
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === view));
   $("#heading").textContent = TITLES[view];
+  keepAwake();
   $("#livePill").classList.toggle("hidden", view !== "live");
   $("#vigBtn").classList.toggle("hidden", view !== "live");
   $("#qualitySeg").classList.toggle("hidden", view !== "live");
@@ -343,6 +354,16 @@ async function showTv() { toast("Bascule de la TV…"); try { const r = await po
 function applyZoom(t) {
   const z = t.z; if (t.video) { t.video.style.transformOrigin = "0 0"; t.video.style.transform = `translate(${z.x}px,${z.y}px) scale(${z.s})`; }
   const l = $(".zl", t.el); if (l) { l.classList.toggle("hidden", z.s < 1.01); l.textContent = z.s.toFixed(1) + "×"; }
+  // mini-carte : zone visible de l'image quand on a zoomé
+  const vid = $(".vid", t.el); if (!vid) return;
+  let mm = $(".minimap", vid);
+  if (z.s < 1.01) { if (mm) mm.classList.add("hidden"); return; }
+  if (!mm) { mm = document.createElement("div"); mm.className = "minimap"; mm.innerHTML = "<i></i>"; vid.appendChild(mm); }
+  const r = vid.getBoundingClientRect(); if (!r.width) return;
+  mm.classList.remove("hidden"); mm.style.aspectRatio = `${r.width} / ${r.height}`;
+  const box = $("i", mm);
+  box.style.left = `${(-z.x / (r.width * z.s)) * 100}%`; box.style.top = `${(-z.y / (r.height * z.s)) * 100}%`;
+  box.style.width = `${100 / z.s}%`; box.style.height = `${100 / z.s}%`;
 }
 function clampZoom(t) { const r = $(".vid", t.el).getBoundingClientRect(); const z = t.z; z.x = Math.min(0, Math.max(r.width * (1 - z.s), z.x)); z.y = Math.min(0, Math.max(r.height * (1 - z.s), z.y)); }
 function zoomAt(t, ns, cx, cy) { ns = Math.max(1, Math.min(6, ns)); const r = $(".vid", t.el).getBoundingClientRect(); const z = t.z; const px = cx - r.left, py = cy - r.top; z.x = px - (px - z.x) * ns / z.s; z.y = py - (py - z.y) * ns / z.s; z.s = ns; clampZoom(t); applyZoom(t); }
@@ -865,12 +886,20 @@ $("#rZoom").addEventListener("click", (e) => { const b = e.target.closest("[data
   tl.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, s: R().view.s, e: R().view.e, moved: false }; try { tl.setPointerCapture(e.pointerId); } catch { /* */ } });
   tl.addEventListener("pointermove", (e) => {
     const hv = $("#tlHover"); const r = tl.getBoundingClientRect();
-    hv.classList.remove("hidden"); hv.style.left = `${e.clientX - r.left}px`; hv.textContent = hms(new Date(timeAt(e.clientX)));
+    hv.classList.remove("hidden"); hv.style.left = `${e.clientX - r.left}px`;
+    const at = timeAt(e.clientX); const sd = R().src !== "local" && Array.isArray(R().data?.sd_segments)
+      ? R().data.sd_segments.find((x) => x.thumb && new Date(x.start).getTime() <= at && at <= new Date(x.end).getTime()) : null;
+    hv.textContent = hms(new Date(at));
+    let th = $("#tlThumb"); if (!th) { th = document.createElement("div"); th.id = "tlThumb"; th.className = "tl-thumb hidden"; document.body.appendChild(th); }
+    if (sd && !drag) {
+      if (th.dataset.src !== sd.thumb) { th.dataset.src = sd.thumb; th.innerHTML = `<img src="${esc(sd.thumb)}" alt="" onerror="this.parentNode.classList.add('hidden')">`; }
+      th.classList.remove("hidden"); th.style.left = `${e.clientX}px`; th.style.top = `${r.top - 8}px`;
+    } else th.classList.add("hidden");
     if (!drag) return;
     const dx = e.clientX - drag.x; if (Math.abs(dx) > 4) drag.moved = true;
     if (drag.moved) { const w = $("#tlTrack").getBoundingClientRect().width; const dt = -dx / w * (drag.e - drag.s); setView(drag.s + dt, drag.e + dt); }
   });
-  tl.addEventListener("pointerleave", () => $("#tlHover").classList.add("hidden"));
+  tl.addEventListener("pointerleave", () => { $("#tlHover").classList.add("hidden"); $("#tlThumb")?.classList.add("hidden"); });
   tl.addEventListener("pointerup", (e) => {
     const d = drag; drag = null; if (!d || d.moved) return;
     const mk = e.target.closest("[data-at]");
@@ -1191,6 +1220,7 @@ async function loadMaintenance() {
       <div class="row"><span class="k">Flux en direct</span><span>${s.live_count}</span></div>
       <div class="row"><span class="k">Enregistrements actifs</span><span>${s.recording_count}</span></div>
       <div class="row"><span class="k">Stockage</span><div class="bar ${s.disk.percent > 90 ? "alert" : ""}"><i style="width:${s.disk.percent}%"></i></div><span>${gb(s.disk.free)} libres</span></div>
+      <div class="row"><span class="k">Usure du SSD</span>${s.disk_wear == null ? "<span>—</span>" : `<div class="bar ${s.disk_wear >= 80 ? "alert" : ""}"><i style="width:${Math.min(100, s.disk_wear)}%"></i></div><span>${Math.round(s.disk_wear)} %${s.disk_wear >= 80 ? " ⚠" : ""}</span>`}</div>
       <div class="row"><span class="k">Segments archivés</span><span>${s.archive_count}</span></div>`;
     const j = await api("api/journal?limit=150");
     $("#journal").innerHTML = j.map((x) => `<div><time>${new Date(x.created_at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}</time><span>${esc(x.message)}</span></div>`).join("") || '<div class="muted">Journal vide.</div>';

@@ -362,7 +362,8 @@ async def reolink_sd_files(c, day, tz, stream="main"):
         if len(ident) != 7 or ident[0] != "FILE":
             continue
         try:
-            files.append({"id": item["media_content_id"], "start": _sd_time(ident[5], tz), "end": _sd_time(ident[6], tz)})
+            files.append({"id": item["media_content_id"], "start": _sd_time(ident[5], tz), "end": _sd_time(ident[6], tz),
+                          "thumb": item.get("thumbnail") or ""})  # vignette fournie depuis Home Assistant 2026.12
         except ValueError:
             continue
     files.sort(key=lambda f: f["start"])
@@ -380,6 +381,46 @@ async def media_sources(media_content_id):
     path = url.split("?", 1)[0]
     direct = os.getenv("SENTINEL_HA_DIRECT", "http://homeassistant:8123").rstrip("/")
     return [(CORE_URL + path, auth_header()), (direct + url, "")]
+
+
+_DISK = {"at": 0.0, "value": None}
+
+
+def disk_wear():
+    """Usure du disque de Home Assistant en % (Supervisor, /host/info → disk_life_time), ou None si inconnue.
+    Mise en cache 1 h."""
+    import time as _t
+    if _t.monotonic() - _DISK["at"] < 3600 and _DISK["at"]:
+        return _DISK["value"]
+    value = None
+    try:
+        req = urllib.request.Request(os.getenv("SENTINEL_SUPERVISOR", "http://supervisor") + "/host/info",
+                                     headers={"Authorization": f"Bearer {TOKEN}"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            v = (json.loads(r.read().decode()).get("data") or {}).get("disk_life_time")
+        value = float(v) if v is not None else None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        value = None
+    _DISK.update(at=_t.monotonic(), value=value)
+    return value
+
+
+def fetch_thumbnail(url, timeout=10):
+    """Vignette d'un média Home Assistant (adresse relative /api/…) : via le proxy du Supervisor avec le jeton
+    de l'application, puis directement sur Home Assistant (lien signé). Renvoie (octets, type)."""
+    if not url.startswith("/api/"):
+        raise HAError("Vignette inattendue")
+    direct = os.getenv("SENTINEL_HA_DIRECT", "http://homeassistant:8123").rstrip("/")
+    last = None
+    for full, auth in ((CORE_URL + url, True), (direct + url, False)):
+        req = urllib.request.Request(full, headers={"Authorization": f"Bearer {TOKEN}"} if auth and TOKEN else {})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = r.read(2_000_000)
+                return data, r.headers.get("Content-Type") or "image/jpeg"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last = exc
+    raise HAError(f"Vignette indisponible : {type(last).__name__}")
 
 
 def auth_header():
