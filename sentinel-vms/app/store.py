@@ -92,7 +92,13 @@ DEFAULT_SETTINGS = {
     "theme": "dark",                # dark | light | auto
     # stockage : dossier des enregistrements et copie distante (S3, SFTP)
     "storage": {
-        "path": "",                 # "" = disque de SENTINEL ; sinon un dossier sous /media (partage réseau monté par Home Assistant)
+        # auto : disque USB branché sur Home Assistant en priorité, sinon le secours (« fallback »)
+        # folder : le dossier « path » ; local : le disque de Home Assistant (avec rotation)
+        "target": "",               # "" = auto (ou folder si un dossier a déjà été choisi)
+        "fallback": "camera_sd",    # sans disque USB : camera_sd (cartes SD des caméras) | local
+        "min_free_percent": 10,     # rotation : on efface les plus anciens enregistrements sous ce seuil d'espace libre
+        "sd_overwrite": True,       # cartes SD Reolink : écraser les plus anciens enregistrements quand la carte est pleine
+        "path": "",                 # dossier sous /media (partage réseau monté par Home Assistant), mode folder
         "motion_pre": 10,           # enregistrement sur mouvement : secondes gardées avant
         "motion_post": 30,          #   et après chaque détection
         "remote": {"type": "none", "url": "", "username": "", "password": "", "region": "us-east-1",
@@ -497,35 +503,127 @@ def check_vault_pin(pin):
 
 
 # ---------- emplacement des enregistrements ----------
-_ROOT = {"path": None, "at": 0.0}
+_ROOT = {"target": None, "at": 0.0}
+MEDIA = Path(os.getenv("SENTINEL_MEDIA", "/media"))
+# Systèmes de fichiers d'un disque branché (les partages réseau CIFS/NFS se choisissent comme « dossier »).
+DISK_FS = {"ext4", "ext3", "ext2", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "btrfs", "xfs", "f2fs", "hfsplus"}
+NET_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs"}
+
+
+def _mounts():
+    """Points de montage → (périphérique, système de fichiers), lus dans /proc/self/mounts."""
+    out = {}
+    try:
+        for line in Path("/proc/self/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                out[parts[1].replace("\\040", " ")] = (parts[0], parts[2])
+    except OSError:
+        pass
+    return out
+
+
+def _writable(p):
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        test = p / ".sentinel_write_test"
+        test.write_text("ok")
+        test.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def usb_disks():
+    """Disques branchés sur Home Assistant (USB…), montés automatiquement sous /media/<nom> : un dossier de /media
+    qui est sur un autre périphérique que /media et que le disque de SENTINEL, hors partages réseau."""
+    import shutil as _sh
+    out = []
+    try:
+        base_dev, data_dev = MEDIA.stat().st_dev, DATA.stat().st_dev
+        entries = sorted(MEDIA.iterdir()) if MEDIA.is_dir() else []
+    except OSError:
+        return out
+    mounts = _mounts()
+    for d in entries:
+        try:
+            if not d.is_dir() or d.name.startswith(".") or d == HA_MEDIA:
+                continue
+            dev = d.stat().st_dev
+        except OSError:
+            continue
+        if dev in (base_dev, data_dev):
+            continue
+        source, fs = mounts.get(str(d), ("", ""))
+        if fs in NET_FS or (fs and fs not in DISK_FS):
+            continue
+        try:
+            u = _sh.disk_usage(d)
+        except OSError:
+            continue
+        out.append({"path": str(d), "label": d.name, "fs": fs or "?", "device": source,
+                    "total": u.total, "free": u.free})
+    return sorted(out, key=lambda x: -x["free"])
+
+
+def storage_target_cfg(st=None):
+    st = st if st is not None else (settings().get("storage") or {})
+    target = st.get("target") or ("folder" if st.get("path") else "auto")
+    return target if target in ("auto", "folder", "local") else "auto"
+
+
+def rec_target(force=False):
+    """Où enregistrer maintenant : {kind, root, label, reason}.
+    kind = usb (disque branché) | folder (dossier ou partage réseau) | local (disque de Home Assistant)
+         | camera_sd (pas d'enregistrement SENTINEL : ce sont les cartes SD des caméras qui enregistrent)."""
+    import time as _t
+    if not force and _ROOT["target"] is not None and _t.monotonic() - _ROOT["at"] < 30:
+        return _ROOT["target"]
+    st = settings().get("storage") or {}
+    target, reason = storage_target_cfg(st), ""
+    res = None
+    if target == "local":
+        res = {"kind": "local", "root": RECORDINGS, "label": "Disque de Home Assistant"}
+    elif target == "folder" and st.get("path"):
+        p = Path(st["path"])
+        try:
+            inside = p.resolve().is_relative_to(MEDIA.resolve())
+        except OSError:
+            inside = False
+        if inside and _writable(p):
+            res = {"kind": "folder", "root": p, "label": str(p)}
+        else:
+            reason = f"Dossier indisponible ({st['path']})"
+            log.warning("Dossier d'enregistrement indisponible (%s) : passage au secours", st["path"])
+    else:
+        for d in usb_disks():
+            root = Path(d["path"]) / "sentinel"
+            if _writable(root):
+                res = {"kind": "usb", "root": root, "label": f"Disque {d['label']}"}
+                break
+        if not res:
+            reason = "Aucun disque USB détecté"
+    if not res:
+        if st.get("fallback") == "local":
+            res = {"kind": "local", "root": RECORDINGS, "label": "Disque de Home Assistant"}
+        else:
+            res = {"kind": "camera_sd", "root": None, "label": "Cartes SD des caméras"}
+    res["reason"] = reason
+    prev = _ROOT["target"]
+    if prev is not None and (prev["kind"], prev["root"]) != (res["kind"], res["root"]):
+        event("storage_changed", f"Enregistrement : {res['label']}" + (f" ({reason})" if reason else ""))
+    _ROOT.update(target=res, at=_t.monotonic())
+    return res
 
 
 def rec_root():
-    """Dossier des enregistrements continus : le disque de SENTINEL, ou un dossier sous /media (partage réseau
-    ajouté dans Home Assistant → Paramètres → Système → Stockage, usage « Média »). Repli sur le disque local
-    si le dossier n'est pas disponible (NAS éteint…)."""
-    import time as _t
-    if _ROOT["path"] is not None and _t.monotonic() - _ROOT["at"] < 30:
-        return _ROOT["path"]
-    want = (settings().get("storage") or {}).get("path") or ""
-    root = RECORDINGS
-    if want:
-        p = Path(want)
-        try:
-            if p.resolve().is_relative_to(Path("/media").resolve()):
-                p.mkdir(parents=True, exist_ok=True)
-                test = p / ".sentinel_write_test"
-                test.write_text("ok")
-                test.unlink()
-                root = p
-        except OSError:
-            log.warning("Dossier d'enregistrement indisponible (%s) : repli sur le disque de SENTINEL", want)
-    _ROOT.update(path=root, at=_t.monotonic())
-    return root
+    """Dossier où lire / ranger les enregistrements SENTINEL (le disque de SENTINEL s'il n'y en a pas d'autre)."""
+    return rec_target()["root"] or RECORDINGS
 
 
 def reset_root():
-    _ROOT["path"] = None
+    _ROOT["target"] = None
+    _ROOT["at"] = 0.0
 
 
 def record_mode(c):
@@ -573,8 +671,12 @@ def upload_stats():
 
 
 def rec_roots():
-    """Dossier actuel des enregistrements, puis l'ancien emplacement (archives d'avant un changement de dossier)."""
+    """Dossier actuel des enregistrements, puis les autres emplacements connus (archives d'avant un changement)."""
     out = [rec_root()]
+    for d in usb_disks():
+        p = Path(d["path"]) / "sentinel"
+        if p not in out and p.is_dir():
+            out.append(p)
     if RECORDINGS not in out:
         out.append(RECORDINGS)
     return out

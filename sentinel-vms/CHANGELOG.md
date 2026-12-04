@@ -1,5 +1,11 @@
 # Journal des modifications
 
+## 1.2.0 — Disque USB en priorité, rotation automatique
+- **Disque dur USB détecté automatiquement** : s'il est branché sur Home Assistant, SENTINEL enregistre dessus en priorité ; sinon il passe au secours, **les cartes SD des caméras** par défaut (plus rien n'est écrit sur le disque de Home Assistant), ou le disque de Home Assistant au choix. Bascule automatique au branchement / débranchement, notée dans le journal.
+- **Rotation** : sous le seuil d'espace libre (10 % par défaut, réglable), les plus anciennes vidéos sont effacées pour laisser la place aux nouvelles. Les 6 dernières heures, les détections et le coffre-fort sont protégés. Disque de Home Assistant : 20 % toujours libres, enregistrement suspendu si besoin.
+- « Garder les enregistrements » accepte **0 jour** : remplir le disque puis tourner en boucle.
+- **Cartes SD Reolink** : vérification toutes les 6 h de l'écrasement automatique, activé par SENTINEL s'il est coupé (Réglages → Stockage → Vérifier maintenant).
+
 ## 1.1.0 — Relecture des cartes SD Reolink
 - **Relecture de la carte SD des caméras Reolink** (Relecture → « Carte SD ») : les caméras Reolink ne proposent pas la relecture RTSP de leur carte, SENTINEL passe donc par l'intégration Reolink de Home Assistant. Aucun enregistrement continu n'est nécessaire sur le disque de Home Assistant.
 - La frise affiche les enregistrements réellement présents sur la carte ; la lecture enchaîne automatiquement sur l'enregistrement suivant.

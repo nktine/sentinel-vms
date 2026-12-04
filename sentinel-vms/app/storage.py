@@ -194,3 +194,156 @@ def prune_motion(recording_start, now=None):
                 f.unlink(missing_ok=True)
                 removed += 1
     return removed
+
+
+# ---------------------------------------------------------------- rotation : écraser les plus anciens
+HA_DISK_MIN_FREE = 20  # disque de Home Assistant : toujours au moins 20 % libres, quel que soit le réglage
+ROTATION = {"last": None, "removed": 0, "freed": 0}
+KEEP_RECENT = 6 * 3600  # la rotation ne touche jamais aux 6 dernières heures
+
+
+def on_ha_disk(root):
+    try:
+        return root.stat().st_dev == store.DATA.stat().st_dev
+    except OSError:
+        return False
+
+
+def ha_disk_too_full(root):
+    """Disque de Home Assistant sous le seuil même après rotation : SENTINEL suspend son enregistrement."""
+    if root is None or not on_ha_disk(root):
+        return False
+    try:
+        u = shutil.disk_usage(root)
+    except OSError:
+        return False
+    return u.free < min_free_bytes(root, u.total)
+
+
+def min_free_bytes(root, total):
+    st = store.settings().get("storage") or {}
+    pct = max(3, min(50, int(st.get("min_free_percent") or 10)))
+    if on_ha_disk(root):
+        pct = max(pct, HA_DISK_MIN_FREE)
+    return max(total * pct / 100, 2 * 1024 ** 3 if total > 40 * 1024 ** 3 else 0)
+
+
+def enforce_space(root, now=None):
+    """Quand l'espace libre passe sous le seuil, efface les plus anciens segments (toutes caméras confondues)
+    jusqu'à repasser au-dessus, avec une petite marge : le disque se remplit puis tourne en boucle.
+    Le coffre-fort et les détections ne sont pas dans ce dossier : ils ne sont jamais touchés ici."""
+    if root is None or not root.is_dir():
+        return 0
+    try:
+        u = shutil.disk_usage(root)
+    except OSError:
+        return 0
+    floor = min_free_bytes(root, u.total)
+    if u.free >= floor:
+        return 0
+    goal = floor + u.total * 0.03
+    now = now or time.time()
+    files = []
+    for f in root.glob("*/*.mp4"):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        if now - st.st_mtime > KEEP_RECENT:  # on garde toujours les dernières heures (et le segment en cours)
+            files.append((f.name, st.st_size, f))
+    files.sort(key=lambda x: x[0])  # nom = date de début : du plus ancien au plus récent
+    free, removed, freed = u.free, 0, 0
+    for _, size, f in files:
+        if free >= goal:
+            break
+        try:
+            f.unlink()
+        except OSError:
+            continue
+        free += size
+        freed += size
+        removed += 1
+    if removed:
+        ROTATION.update(last=store.now(), removed=ROTATION["removed"] + removed, freed=ROTATION["freed"] + freed)
+        store.event("storage_rotation", f"Stockage presque plein ({root}) : {removed} ancien(s) enregistrement(s) "
+                                        f"effacé(s), {freed / 1e9:.1f} Go libérés")
+        log.info("Rotation %s : %d fichiers, %.1f Go", root, removed, freed / 1e9)
+    elif free < floor:
+        log.warning("Stockage %s presque plein et rien d'ancien à effacer", root)
+    return removed
+
+
+def enforce_all():
+    total = 0
+    for root in store.rec_roots():
+        total += enforce_space(root)
+    return total
+
+
+# ---------------------------------------------------------------- cartes SD Reolink : écrasement automatique
+SD_STATE = {}  # caméra → {"overwrite": True|False|None, "message", "checked"}
+
+
+def _reolink_call(base, ctx, cmd, param=None, token=None):
+    import json as _json
+    import urllib.request
+    url = f"{base}/api.cgi?cmd={cmd}" + (f"&token={token}" if token else "")
+    body = _json.dumps([{"cmd": cmd, "action": 0, "param": param or {}}]).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
+        res = _json.loads(r.read().decode("utf-8", "replace"))[0]
+    if res.get("code") != 0:
+        raise RuntimeError(((res.get("error") or {}).get("detail")) or f"{cmd} refusé")
+    return res.get("value") or {}
+
+
+def reolink_sd_overwrite(c, enable=True):
+    """Lit (et active si besoin) l'option « Écraser » de l'enregistrement sur carte SD d'une caméra Reolink,
+    par l'API locale de la caméra. Renvoie (état, message)."""
+    import ssl
+    if not (c.get("ip") and c.get("username") and c.get("password")):
+        return None, "Adresse ou identifiants de la caméra manquants"
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # certificat auto-signé de la caméra, réseau local
+    last = "caméra injoignable"
+    for base in (f"https://{c['ip']}", f"http://{c['ip']}"):
+        token = None
+        try:
+            v = _reolink_call(base, ctx, "Login", {"User": {"Version": "0", "userName": c["username"], "password": c["password"]}})
+            token = v["Token"]["name"]
+            for get, put in (("GetRecV20", "SetRecV20"), ("GetRec", "SetRec")):
+                try:
+                    rec = _reolink_call(base, ctx, get, {"channel": 0}, token).get("Rec")
+                except Exception:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if int(rec.get("overwrite", 0)) == 1:
+                    return True, "Écrasement automatique actif"
+                if not enable:
+                    return False, "Écrasement automatique désactivé sur la caméra"
+                rec["overwrite"] = 1
+                rec.setdefault("channel", 0)
+                _reolink_call(base, ctx, put, {"Rec": rec}, token)
+                store.event("sd_overwrite", f"Carte SD : écrasement automatique activé sur {c['name']}", c["id"])
+                return True, "Écrasement automatique activé par SENTINEL"
+            return None, "Réglage d'enregistrement illisible sur cette caméra"
+        except Exception as exc:
+            last = str(exc)[:160] or type(exc).__name__
+        finally:
+            if token:
+                try:
+                    _reolink_call(base, ctx, "Logout", {}, token)
+                except Exception:
+                    pass
+    return None, last
+
+
+async def check_sd_overwrite():
+    st = store.settings().get("storage") or {}
+    for c in store.cameras():
+        if not (c.get("enabled") and store.is_reolink(c)):
+            continue
+        ok, msg = await asyncio.to_thread(reolink_sd_overwrite, c, bool(st.get("sd_overwrite", True)))
+        SD_STATE[c["id"]] = {"overwrite": ok, "message": msg, "checked": store.now(), "name": c["name"]}

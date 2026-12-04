@@ -398,7 +398,11 @@ async def reap_live():
 async def start_recording(c, quiet=False):
     if not ffmpeg_ok():
         return
-    outdir = store.rec_root() / c["id"]
+    root = store.rec_target()["root"]
+    if root is None:
+        return  # pas de disque : ce sont les cartes SD des caméras qui enregistrent
+    await asyncio.to_thread(storage.enforce_space, root)
+    outdir = root / c["id"]
     outdir.mkdir(parents=True, exist_ok=True)
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", capture_url(c, hd=True),
             "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "segment",
@@ -408,22 +412,34 @@ async def start_recording(c, quiet=False):
             str(outdir / "%Y-%m-%d_%H-%M-%S.mp4")]
     await start_process("record:" + c["id"], args)
     REC_MODE[c["id"]] = store.record_mode(c)
+    REC_ROOT[c["id"]] = root
     if not quiet:
         store.event("recording_started", f"Enregistrement continu actif : {c['name']}", c["id"])
 
 
 REC_RETRY = {}  # caméra → {"fails", "next", "started"} : nouvelles tentatives espacées si la caméra ne répond pas
 REC_MODE = {}   # caméra → mode avec lequel l'enregistrement tourne (continu : segments de 5 min, mouvement : 1 min)
+HA_DISK_FULL = {"on": False}
+REC_ROOT = {}   # caméra → dossier où l'enregistrement écrit (disque USB, dossier, disque local)
 
 
 async def reconcile_recordings():
     now_m = time.monotonic()
+    root = (await asyncio.to_thread(store.rec_target))["root"]
+    if root is not None and await asyncio.to_thread(storage.ha_disk_too_full, root):
+        if not HA_DISK_FULL["on"]:
+            store.event("recording_stopped", "Disque de Home Assistant presque plein : enregistrement continu suspendu "
+                                             "(les cartes SD des caméras prennent le relais)")
+        HA_DISK_FULL["on"] = True
+        root = None
+    else:
+        HA_DISK_FULL["on"] = False
     for c in store.cameras():
         key = "record:" + c["id"]
         mode = store.record_mode(c)
-        want = c["enabled"] and mode != "off" and store.configured(c) and not is_masked(c)
-        if want and running(key) and REC_MODE.get(c["id"]) not in (None, mode):
-            await stop_process(key)  # le mode a changé : on relance avec la bonne durée de segment
+        want = c["enabled"] and mode != "off" and store.configured(c) and not is_masked(c) and root is not None
+        if want and running(key) and (REC_MODE.get(c["id"]) not in (None, mode) or REC_ROOT.get(c["id"]) not in (None, root)):
+            await stop_process(key)  # le mode ou le disque a changé : on relance au bon endroit
         r = REC_RETRY.setdefault(c["id"], {"fails": 0, "next": 0.0, "started": 0.0})
         if want and running(key):
             if r["fails"] and now_m - r["started"] > 120:
@@ -950,15 +966,27 @@ async def slow_loop():
             await reconcile_detection()
             if tick % 4 == 0:  # ~1 min
                 await asyncio.to_thread(storage.prune_motion, recording_start)
+                await asyncio.to_thread(storage.enforce_all)
+            if tick % 1440 == 3:  # ~6 h : cartes SD Reolink en écrasement automatique
+                asyncio.create_task(storage.check_sd_overwrite())
             if tick % 8 == 2:  # ~2 min
                 asyncio.create_task(storage.remote_sync())
             if tick % 20 == 0:  # ~5 min
                 cfg = store.settings()
-                cutoff = time.time() - int(cfg["retention_days"]) * 86400
-                for f in [f for root in {store.rec_root(), store.RECORDINGS} for f in root.rglob("*.mp4")]:
-                    st = f.stat()
-                    if st.st_mtime < cutoff or (st.st_size == 0 and st.st_mtime < time.time() - 600):
-                        f.unlink(missing_ok=True)
+                # 0 jour = garder jusqu'à ce que le disque soit plein (la rotation efface alors les plus anciens) ;
+                # les anciens enregistrements restés sur le disque de Home Assistant partent au bout de 7 jours.
+                days = int(cfg["retention_days"])
+                active = store.rec_target()["root"]
+                for root in store.rec_roots():
+                    d = days if days > 0 else (0 if root == active or root != store.RECORDINGS else 7)
+                    cutoff = time.time() - d * 86400 if d else None
+                    for f in root.rglob("*.mp4"):
+                        try:
+                            st = f.stat()
+                        except OSError:
+                            continue
+                        if (cutoff and st.st_mtime < cutoff) or (st.st_size == 0 and st.st_mtime < time.time() - 600):
+                            f.unlink(missing_ok=True)
                 store.purge_incidents(int(cfg["incident_retention_days"]))
                 for f in EXPORTS.glob("*.mp4") if EXPORTS.exists() else []:
                     if f.stat().st_mtime < time.time() - 86400:

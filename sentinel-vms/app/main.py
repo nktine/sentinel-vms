@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -311,6 +311,10 @@ class RemoteCfg(BaseModel):
 
 
 class StorageCfg(BaseModel):
+    target: Literal["", "auto", "folder", "local"] = ""
+    fallback: Literal["camera_sd", "local"] = "camera_sd"
+    min_free_percent: int = Field(default=10, ge=3, le=50)
+    sd_overwrite: bool = True
     path: str = Field(default="", max_length=200)
     motion_pre: int = Field(default=10, ge=0, le=120)
     motion_post: int = Field(default=30, ge=5, le=600)
@@ -326,7 +330,7 @@ class StorageCfg(BaseModel):
 
 
 class SettingsModel(BaseModel):
-    retention_days: int = Field(default=7, ge=1, le=90)
+    retention_days: int = Field(default=7, ge=0, le=365)
     incident_retention_days: int = Field(default=30, ge=1, le=365)
     incident_gap_seconds: int = Field(default=90, ge=10, le=900)
     clip_seconds: int = Field(default=20, ge=5, le=120)
@@ -1323,14 +1327,21 @@ def _media_folders():
 @app.get("/api/storage")
 def storage_status():
     owner_only()
-    root = store.rec_root()
+    t = store.rec_target(force=True)
+    root = t["root"]
     cfg = store.settings()["storage"]
-    try:
-        u = shutil.disk_usage(root)
-        disk = {"total": u.total, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0}
-    except OSError:
-        disk = None
-    return {"root": str(root), "wanted": cfg.get("path") or "", "fallback": bool(cfg.get("path")) and str(root) != cfg.get("path"),
+    disk = None
+    if root is not None:
+        try:
+            u = shutil.disk_usage(root)
+            disk = {"total": u.total, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0,
+                    "min_free": storage.min_free_bytes(root, u.total)}
+        except OSError:
+            disk = None
+    return {"root": str(root) if root else "", "kind": t["kind"], "label": t["label"], "reason": t.get("reason", ""),
+            "target": store.storage_target_cfg(cfg), "usb": store.usb_disks(), "rotation": storage.ROTATION,
+            "sd": list(storage.SD_STATE.values()),
+            "wanted": cfg.get("path") or "", "fallback": bool(t.get("reason")),
             "disk": disk, "folders": _media_folders(), "curl": storage.curl_ok(),
             "remote": {**{k: v for k, v in storage.SYNC.items() if k != "busy"}, "busy": storage.SYNC["busy"], **store.upload_stats()}}
 
@@ -1347,6 +1358,14 @@ async def storage_test(data: dict):
         raise HTTPException(422, str(exc)[:300])
     ok, msg = await storage.test_remote(r)
     return {"ok": ok, "message": msg}
+
+
+@app.post("/api/storage/sd-check")
+async def storage_sd_check():
+    """Vérifie tout de suite l'écrasement automatique des cartes SD Reolink (et l'active si demandé)."""
+    owner_only()
+    await storage.check_sd_overwrite()
+    return {"ok": True, "sd": list(storage.SD_STATE.values())}
 
 
 @app.post("/api/storage/sync")

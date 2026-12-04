@@ -36,7 +36,10 @@ Réglages → Caméras → **✎ Zones et lignes** : SENTINEL analyse lui-même 
 ## Stockage et copie distante
 
 Réglages → **Stockage** :
-- dossier des enregistrements dans `/media` : disque de Home Assistant ou **NAS** ajouté dans Paramètres → Système → Stockage → Ajouter un stockage réseau (usage « Média ») ;
+- **Automatique** (par défaut) : dès qu'un **disque dur USB** est branché sur Home Assistant (monté automatiquement sous `/media/<nom>`), SENTINEL enregistre dessus, dans `sentinel/`. Sans disque, il passe au **secours** : les **cartes SD des caméras** (rien n'est écrit sur le disque de Home Assistant) ou, au choix, le disque de Home Assistant. Le passage d'un mode à l'autre est automatique quand on branche ou débranche le disque ;
+- **rotation** : quand l'espace libre passe sous le minimum (10 % par défaut), les plus anciennes vidéos sont effacées pour laisser la place aux nouvelles ; les 6 dernières heures, les détections et le coffre-fort ne sont jamais touchés. Sur le disque de Home Assistant, 20 % restent toujours libres et l'enregistrement se suspend s'il n'y a plus rien à effacer. « Garder les enregistrements : 0 jour » = remplir le disque puis tourner en boucle ;
+- **cartes SD Reolink** : SENTINEL vérifie toutes les 6 h (ou avec « Vérifier maintenant ») que la caméra écrase ses plus anciens enregistrements quand la carte est pleine, et l'active si besoin (adresse et identifiants de la caméra requis) ;
+- ou un **dossier choisi** dans `/media` : **NAS** ajouté dans Paramètres → Système → Stockage → Ajouter un stockage réseau (usage « Média ») ;
 - secondes gardées avant et après chaque mouvement (caméras « sur mouvement ») ;
 - **copie distante S3** (`https://s3.<région>.amazonaws.com/<bucket>/<dossier>`, ou l'adresse de Backblaze, Wasabi, MinIO…) ou **SFTP** (`sftp://nas.local/volume1/sentinel`) : détections et coffre-fort, ou tout ; boutons **Tester** et **Copier maintenant**.
 
@@ -66,7 +69,7 @@ Réglages → **Stockage** :
 
 | Données | Emplacement | Conservation |
 |---|---|---|
-| Enregistrement | `/data/recordings`, ou un dossier de `/media` (disque, NAS) | 1 à 90 jours |
+| Enregistrement | disque USB (`/media/<disque>/sentinel`), dossier de `/media` (NAS), ou `/data/recordings` ; sinon cartes SD des caméras | 0 (jusqu'à disque plein) à 365 jours, avec rotation |
 | Copie distante | S3 ou SFTP | 1 à 365 jours |
 | Détections | `/data/events` | 1 à 365 jours |
 | Coffre-fort | `/data/vault` | jusqu'à suppression manuelle |
