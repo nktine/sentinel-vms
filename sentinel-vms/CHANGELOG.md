@@ -1,5 +1,11 @@
 # Journal des modifications
 
+## 1.4.0 — Recherche IA
+- **Recherche en langage courant** dans les Événements : « personne avec un pull bleu hier soir sur le jardin ». L'IA traduit la phrase en filtres (tenue et couleurs avec synonymes, caméra, période, catégorie), puis SENTINEL compare localement avec les détections : rien de lourd sur la machine. Résultats classés « Correspond », « Possible » ou « Partiel ».
+- **Signalement** ajouté à l'analyse IA de chaque détection : vêtements et couleurs de chaque personne, véhicules (type, couleur, logo), fiabilité des couleurs (vision de nuit).
+- **Anciennes détections** : analyse après coup de leur signalement depuis la recherche (un appel IA par détection, arrêtable), sans changer leur niveau ni leur résumé.
+- Sans IA joignable, recherche par mots-clés (« hier », « ce soir », nom de caméra reconnus).
+
 ## 1.3.0 — Home Assistant 2026.12
 - **Carte du tableau de bord pour tous les comptes** : connexion par les nouvelles commandes `supervisor/ingress/*` (Home Assistant 2026.12), utilisables sans compte administrateur ; l'ancienne méthode reste en secours.
 - **Vignettes des enregistrements Reolink** au survol de la frise (source « Carte SD »), fournies par Home Assistant 2026.12.

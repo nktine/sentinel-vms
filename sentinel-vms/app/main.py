@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import engine, ha, motion, onvif, storage, store
+from . import engine, ha, motion, onvif, search, storage, store
 
 # Fuseau horaire du système hôte (s6-overlay ne le transmet pas toujours) : noms des archives, jours, frise.
 if ha.container_env("TZ") and not os.getenv("TZ"):
@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -1026,6 +1026,53 @@ def delete_incidents(day: str, camera_id: str = "", confirm: bool = False):
     files = store.delete_incidents(ids)
     store.event("incidents_deleted", f"{len(ids)} événement(s) supprimé(s) le {day}", camera_id or None)
     return {"ok": True, "deleted": len(ids), "files": files}
+
+
+# ---------------------------------------------------------------- recherche IA
+@app.get("/api/search")
+async def search_incidents(q: str, camera_id: str = "", days: int = 0):
+    owner_only()
+    q = q.strip()[:200]
+    if not q:
+        raise HTTPException(400, "Recherche vide")
+    r = await search.run(q, camera_id, days or None)
+    r["results"] = [public_incident(i) for i in r["results"]]
+    r["reindex"] = dict(search.REINDEX)
+    return r
+
+
+class ReindexBody(BaseModel):
+    days: int = Field(30, ge=1, le=365)
+    camera_id: str = ""
+    limit: int = Field(300, ge=1, le=2000)
+
+
+@app.get("/api/search/index")
+def search_index_status(days: int = 0, camera_id: str = ""):
+    owner_only()
+    return {**search.REINDEX, "pending": len(search.to_reindex(days or None, camera_id))}
+
+
+@app.post("/api/search/index")
+async def search_index(body: ReindexBody):
+    owner_only()
+    if search.REINDEX["running"]:
+        return {**search.REINDEX, "pending": 0}
+    if not ha.available():
+        raise HTTPException(503, "Home Assistant indisponible pour l'analyse IA.")
+    if not [e for e in store.settings()["analysis"]["engines"] if ha.valid_entity(e, {"ai_task"})]:
+        raise HTTPException(400, "Aucun moteur IA choisi (Réglages → Détection et IA).")
+    ids = search.to_reindex(body.days, body.camera_id)[: body.limit]
+    if ids:
+        search.TASK = asyncio.create_task(search.reindex(ids))
+    return {**search.REINDEX, "total": len(ids), "running": bool(ids)}
+
+
+@app.delete("/api/search/index")
+def search_index_stop():
+    owner_only()
+    search.REINDEX["running"] = False
+    return dict(search.REINDEX)
 
 
 # ---------------------------------------------------------------- relecture

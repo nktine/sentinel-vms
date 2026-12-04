@@ -26,6 +26,15 @@ Présentation complète et captures : <https://github.com/nktine/sentinel-vms>
 6. Facultatif : **Zones et lignes** pour la détection intégrée (zones surveillées, masques, lignes de passage).
 7. Réglez **Détection et IA**, puis **Stockage** (durées de conservation, code du coffre-fort).
 
+## Recherche IA
+
+Événements → barre **✦ Rechercher avec l'IA** : tapez ce que vous cherchez en langage courant (« personne avec un pull bleu », « camionnette blanche ce matin », « quelqu'un avec un sac à dos hier soir sur le jardin »).
+- L'IA choisie dans **Détection et IA** comprend la phrase (tenue, couleurs, caméra, période), puis SENTINEL compare avec le **signalement** noté à chaque détection analysée. Aucun modèle ne tourne sur la machine.
+- Résultats : **✦ Correspond** (tout dans la même description), **Possible** (tout est présent mais réparti, ex. « pull rouge, jean bleu »), **Partiel**.
+- Seules les détections **analysées par l'IA** sont cherchables, pas l'enregistrement continu. Les anciennes détections sans signalement peuvent être analysées après coup (bouton sous la barre de recherche, un appel IA par détection, tant que leurs images sont conservées).
+- **La nuit**, en vision infrarouge, les couleurs ne sont pas fiables : ces résultats sont marqués ☾.
+- Sans IA joignable, la recherche se fait par mots-clés.
+
 ## Détection intégrée
 
 Réglages → Caméras → **✎ Zones et lignes** : SENTINEL analyse lui-même l'image (5 images/s en basse définition), sans capteur.

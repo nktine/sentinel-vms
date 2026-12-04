@@ -7,7 +7,7 @@
 <title>SENTINEL VMS</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=1.3.0">
+<link rel="stylesheet" href="assets/style.css?v=1.4.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -21,7 +21,7 @@
       <button class="nav owner" data-view="maintenance" title="Maintenance (M)"><svg viewBox="0 0 24 24"><path d="M21.7 18.6l-8.4-8.4a5.5 5.5 0 0 0-7-7l3.5 3.5-2.6 2.6L3.7 5.8a5.5 5.5 0 0 0 7 7l8.4 8.4a1.8 1.8 0 0 0 2.6-2.6z"/></svg><span>Maintenance</span></button>
       <button class="nav owner" data-view="settings" title="Réglages"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Réglages</span></button>
     </nav>
-    <div class="rail-foot"><button class="themebtn" id="themeBtn" title="Thème : sombre, clair ou automatique"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button><i id="haDot" class="dot"></i><small id="version">1.3.0</small></div>
+    <div class="rail-foot"><button class="themebtn" id="themeBtn" title="Thème : sombre, clair ou automatique"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button><i id="haDot" class="dot"></i><small id="version">1.4.0</small></div>
   </aside>
 
   <main>
@@ -59,7 +59,14 @@
     </section>
 
     <section id="view-events" class="view hidden">
-      <div class="filters">
+      <form class="aisearch owner" id="aiSearch" autocomplete="off">
+        <span class="spark">✦</span>
+        <input id="aiQ" type="search" enterkeyhint="search" placeholder="Rechercher avec l'IA : personne avec un pull bleu, livreur avec un colis hier soir…">
+        <button type="button" class="ghost hidden" id="aiClear" title="Effacer">✕</button>
+        <button class="btn primary" type="submit">Rechercher</button>
+      </form>
+      <div class="aiinfo hidden" id="aiInfo"></div>
+      <div class="filters" id="evFilters">
         <select id="fCam"><option value="">Toutes les caméras</option></select>
         <select id="fCat"><option value="">Toutes catégories</option><option value="personne">Personne</option><option value="animal">Animal</option><option value="vehicule">Véhicule</option><option value="livraison">Livraison</option><option value="mouvement">Mouvement</option><option value="capture">Capture</option><option value="manuel">Manuel</option><option value="autre">Autre</option></select>
         <select id="fLevel"><option value="">Tous niveaux</option><option value="alerte">Alerte</option><option value="attention">Attention</option><option value="info">Info</option></select>
@@ -141,7 +148,7 @@
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="assets/app.js?v=1.3.0"></script>
+<script src="assets/app.js?v=1.4.0"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
 </html>

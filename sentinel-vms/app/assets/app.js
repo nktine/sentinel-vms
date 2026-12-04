@@ -532,6 +532,7 @@ function cardHtml(i, idx) {
   return `<div class="card" data-inc="${idx}">
     <div class="thumb" style="${snap ? `background-image:url('${esc(snap.url)}')` : ""}">
       <span class="cat badge ${esc(i.category)}">${esc(CAT[i.category] || i.category)}</span>
+      ${i.match ? (i.match.night ? '<span class="match night" title="Image de nuit : couleurs non fiables">☾ Couleurs incertaines</span>' : i.match.score >= 3 ? '<span class="match">✦ Correspond</span>' : i.match.score === 2 ? '<span class="match possible">Possible</span>' : '<span class="match partial">Partiel</span>') : ""}
       ${clip ? `<span class="dur chip">▶ ${Math.round(clip.duration || 0)} s</span>` : ""}
       <span class="when">${hm(d)}</span>
       <span class="cam" style="--c:${camColor(c)}"><i></i>${esc(c.name)}</span>
@@ -570,6 +571,7 @@ function fillCamSelect(sel, withAll) {
   if (cur) sel.value = cur;
 }
 async function loadEvents() {
+  if (AIS.q) return aiSearch(AIS.q);
   fillCamSelect($("#fCam"), true);
   if (!$("#fDay").value) $("#fDay").value = ymd(new Date());
   const q = new URLSearchParams({ camera_id: $("#fCam").value, category: $("#fCat").value, level: $("#fLevel").value, day: $("#fDay").value, limit: 500 });
@@ -590,6 +592,63 @@ $("#bulkDelete").addEventListener("click", (e) => {
     try { const q = new URLSearchParams({ day: $("#fDay").value, camera_id: $("#fCam").value, confirm: true }); const r = await api("api/incidents?" + q, { method: "DELETE" }); toast(`${r.deleted} événement(s) supprimé(s)`); } catch (er) { toast(er.message); }
     b.disabled = false; loadEvents(); refresh();
   }, 4000);
+});
+
+// ---------------------------------------------------------------- recherche IA
+const AIS = { q: "", poll: null };
+function fmtSpan(it) {
+  const o = { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+  if (!it.end) return `depuis ${new Date(it.start).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })}`;
+  return `${new Date(it.start).toLocaleString("fr-FR", o)} → ${new Date(it.end).toLocaleString("fr-FR", o)}`;
+}
+async function aiSearch(q) {
+  AIS.q = q; document.body.classList.add("searching"); $("#aiClear").classList.remove("hidden");
+  $("#aiInfo").classList.remove("hidden"); $("#aiInfo").innerHTML = '<span class="chip q">✦ Recherche en cours…</span>';
+  $("#eventCards").innerHTML = ""; $("#bulkDelete").innerHTML = "";
+  try {
+    const r = await api("api/search?" + new URLSearchParams({ q }));
+    if (AIS.q !== q) return;
+    S.events = r.results;
+    const it = r.interpretation; const good = r.results.filter((i) => i.match.score >= 2).length;
+    const terms = it.groups.map((g) => `<span class="chip">${esc(g.slice(0, 4).join(" · "))}</span>`).join("");
+    let note = "";
+    if (r.reindex.running) note = `<div class="note">Analyse des anciennes détections : ${r.reindex.done}/${r.reindex.total}… <button class="btn" type="button" data-ai="stop">Arrêter</button></div>`;
+    else if (r.not_indexed) note = `<div class="note">${r.not_indexed} détection${r.not_indexed > 1 ? "s" : ""} de cette période n'${r.not_indexed > 1 ? "ont" : "a"} pas encore de signalement (vêtements, couleurs) : elles ne peuvent pas ressortir. <button class="btn" type="button" data-ai="index">✦ Les analyser (${r.not_indexed} appel${r.not_indexed > 1 ? "s" : ""} IA)</button></div>`;
+    $("#aiInfo").innerHTML = `<span class="chip q">✦ ${good} résultat${good > 1 ? "s" : ""}${r.results.length > good ? ` + ${r.results.length - good} partiel${r.results.length - good > 1 ? "s" : ""}` : ""}</span>${terms}`
+      + (it.camera ? `<span class="chip">${ICON.cam.replace("<svg", '<svg width="13" height="13" fill="currentColor"')} ${esc(it.camera)}</span>` : "")
+      + `<span class="chip">${esc(fmtSpan(it))}</span>` + (it.category ? `<span class="chip">${esc(CAT[it.category] || it.category)}</span>` : "")
+      + `<span title="${it.source === "IA" ? "Phrase comprise par l'IA" : "IA indisponible : recherche par mots-clés"}">${it.source === "IA" ? "" : "· mots-clés"}</span>` + note;
+    $("#eventCards").innerHTML = r.results.length ? r.results.map(cardHtml).join("")
+      : `<div class="empty">Aucune détection ne correspond${r.scanned ? ` (${r.scanned} détection${r.scanned > 1 ? "s" : ""} parcourue${r.scanned > 1 ? "s" : ""})` : " : aucune détection sur cette période"}.</div>`;
+    if (r.reindex.running) watchIndex();
+  } catch (e) { $("#aiInfo").innerHTML = `<span class="chip">${esc(e.message)}</span>`; }
+}
+function clearAiSearch() {
+  AIS.q = ""; $("#aiQ").value = ""; document.body.classList.remove("searching");
+  $("#aiClear").classList.add("hidden"); $("#aiInfo").classList.add("hidden"); $("#aiInfo").innerHTML = "";
+  loadEvents();
+}
+function watchIndex() {
+  clearInterval(AIS.poll);
+  AIS.poll = setInterval(async () => {
+    try {
+      const st = await api("api/search/index");
+      const n = $("#aiInfo .note"); if (n && st.running) n.firstChild.textContent = `Analyse des anciennes détections : ${st.done}/${st.total}… `;
+      if (!st.running) { clearInterval(AIS.poll); toast(`${st.done - st.failed} détection(s) analysée(s)`); if (AIS.q && S.view === "events") aiSearch(AIS.q); }
+    } catch { clearInterval(AIS.poll); }
+  }, 3000);
+}
+$("#aiSearch").addEventListener("submit", (e) => { e.preventDefault(); const q = $("#aiQ").value.trim(); q ? aiSearch(q) : clearAiSearch(); $("#aiQ").blur(); });
+$("#aiClear").addEventListener("click", clearAiSearch);
+$("#aiInfo").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-ai]"); if (!b) return;
+  b.disabled = true;
+  try {
+    if (b.dataset.ai === "stop") { await api("api/search/index", { method: "DELETE" }); toast("Analyse arrêtée"); return; }
+    const r = await post("api/search/index", {});
+    if (!r.running) { toast("Rien à analyser"); return; }
+    toast(`Analyse de ${r.total} détection(s) lancée`); b.closest(".note").innerHTML = `Analyse des anciennes détections : 0/${r.total}… <button class="btn" type="button" data-ai="stop">Arrêter</button>`; watchIndex();
+  } catch (er) { toast(er.message); b.disabled = false; }
 });
 
 // ---------------------------------------------------------------- visionneuse

@@ -567,10 +567,28 @@ STRUCTURE = {
     "raison": {"description": "Pourquoi ce niveau, en une phrase", "required": True, "selector": {"text": {}}},
     "description": {"description": "Résumé de 15 mots maximum", "required": True, "selector": {"text": {}}},
     "detail": {"description": "Description détaillée de 2 à 4 phrases", "required": True, "selector": {"text": {}}},
+    # signalement : sert à la recherche (« personne avec un pull bleu »)
+    "signalement": {"description": "Pour chaque personne visible, une ligne : vêtement du haut et sa couleur, "
+                                   "bas et couleur, chaussures, couvre-chef, lunettes, sac ou objet porté, corpulence, "
+                                   "cheveux. Ex. « pull bleu marine à capuche, jean noir, baskets blanches, casquette "
+                                   "rouge, sac à dos ». Vide si personne.", "selector": {"text": {}}},
+    "vehicule": {"description": "Véhicules visibles : type, couleur, marque ou logo lisible (ex. « camionnette "
+                                "blanche La Poste »). Vide sinon.", "selector": {"text": {}}},
+    "couleurs_fiables": {"description": "Les couleurs sont-elles fiables ? Faux pour une image infrarouge "
+                                        "noir et blanc (vision de nuit).", "selector": {"boolean": {}}},
 }
+SEARCH_FIELDS = ("signalement", "vehicule", "couleurs_fiables")
 
 
-def _instructions(c, ctx):
+def _instructions(c, ctx, at=None):
+    if at:
+        return " ".join([
+            f"Tu décris a posteriori une détection de la caméra « {c['name']} »"
+            f" ({c.get('location') or 'emplacement non précisé'}), du {at.strftime('%d/%m/%Y à %H:%M')}.",
+            f"Décor habituel de la scène : {c['decor']}." if c.get("decor") else "",
+            "Réponds en français, de façon factuelle, sans inventer de détail. Le signalement des personnes",
+            "(vêtements et couleurs) et des véhicules doit être précis : il sert à retrouver cette détection par une recherche.",
+        ])
     when = datetime.now().strftime("%A %d %B %Y, %H:%M")
     parts = [
         f"Tu analyses une détection de la caméra « {c['name']} » ({c.get('location') or 'emplacement non précisé'}).",
@@ -582,6 +600,8 @@ def _instructions(c, ctx):
         f"Décor habituel de la scène : {c['decor']}." if c.get("decor") else "",
         "Les images sont prises à environ 1,5 seconde d'intervalle. Réponds en français, de façon factuelle,",
         "sans inventer de détail. Les occupants qui vivent ici et se comportent normalement relèvent du niveau info.",
+        "Le signalement des personnes (vêtements et couleurs) et des véhicules doit être précis : il sert à",
+        "retrouver plus tard cette détection par une recherche.",
     ]
     return " ".join(p for p in parts if p)
 
@@ -606,15 +626,21 @@ def _cleanup_ha_media(files):
         (store.HA_MEDIA / "ia" / f).unlink(missing_ok=True)
 
 
-async def analyse(incident_id):
+async def analyse(incident_id, reindex=False):
+    """Analyse IA d'un incident. reindex=True : complète seulement le signalement (recherche) d'une ancienne
+    détection, à partir de ses captures, sans toucher à son niveau, sa catégorie ni son résumé."""
     inc = store.incident(incident_id)
     if not inc:
         return None
     c = store.camera(inc["camera_id"])
     cfg = store.settings()
-    if not c or is_masked(c):
+    if not c or (is_masked(c) and not reindex):
         return None
     images = [m["file"] for m in inc["media"] if m["kind"] == "snapshot"][: max(1, int(cfg["analysis"]["images"]))]
+    if reindex:
+        images = [f for f in images if (store.EVENT_MEDIA / f).exists()]
+        if not images or not ha.available():
+            return None
     if not images:
         images = await capture_frames(c, count=int(cfg["analysis"]["images"]))
         for f in images:
@@ -622,10 +648,16 @@ async def analyse(incident_id):
     if not images or not ha.available():
         store.update_incident(incident_id, analysis_state="unavailable")
         return None
-    store.update_incident(incident_id, analysis_state="running")
+    if not reindex:
+        store.update_incident(incident_id, analysis_state="running")
     await ha.refresh_states()
     ctx = presence_context(cfg)
+    at = datetime.fromisoformat(inc["started_at"]).astimezone(local_tz()) if reindex else None
     attachments = _to_ha_media(images)
+    if not attachments:
+        if not reindex:
+            store.update_incident(incident_id, analysis_state="failed")
+        return None
     started = time.monotonic()
     result, engine = None, ""
     try:
@@ -633,7 +665,7 @@ async def analyse(incident_id):
             try:
                 resp = await ha.call("ai_task", "generate_data", {
                     "task_name": f"SENTINEL {c['name']}", "entity_id": ent,
-                    "instructions": _instructions(c, ctx), "structure": STRUCTURE, "attachments": attachments,
+                    "instructions": _instructions(c, ctx, at), "structure": STRUCTURE, "attachments": attachments,
                 }, response=True, timeout=45)
                 data = (resp or {}).get("data") if isinstance(resp, dict) else None
                 if isinstance(data, dict) and data.get("description"):
@@ -644,8 +676,19 @@ async def analyse(incident_id):
     finally:
         _cleanup_ha_media(images)
     if not result:
-        store.update_incident(incident_id, analysis_state="failed")
+        if not reindex:
+            store.update_incident(incident_id, analysis_state="failed")
         return None
+    if reindex:
+        merged = dict(inc.get("analysis") or {})
+        if not merged:  # détection jamais analysée : on garde tout, sauf le niveau
+            merged = {k: v for k, v in result.items() if k not in ("niveau", "raison")}
+        merged.update({k: result.get(k, "") for k in SEARCH_FIELDS})
+        merged["indexe_le"] = store.now()
+        store.update_incident(incident_id, analysis=merged, analysis_state="done",
+                              **({} if inc.get("analysis") else {"engine": engine,
+                                 "summary": str(result.get("description", ""))[:200] or inc.get("summary", "")}))
+        return merged
     category = result.get("categorie") if result.get("categorie") in CATEGORIES else "mouvement"
     if result.get("personne") and category in ("mouvement", "autre"):
         category = "personne"
