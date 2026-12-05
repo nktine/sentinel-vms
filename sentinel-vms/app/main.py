@@ -1406,11 +1406,25 @@ def storage_status():
         except OSError:
             disk = None
     return {"root": str(root) if root else "", "kind": t["kind"], "label": t["label"], "reason": t.get("reason", ""),
-            "target": store.storage_target_cfg(cfg), "usb": store.usb_disks(), "pi_sd": store.PI_SD_STATE, "rotation": storage.ROTATION,
+            "target": store.storage_target_cfg(cfg), "usb": store.usb_disks(), "usb_problems": store.usb_problems(),
+            "formatting": store.FORMAT_STATE["busy"], "pi_sd": store.PI_SD_STATE, "rotation": storage.ROTATION,
             "sd": list(storage.SD_STATE.values()),
             "wanted": cfg.get("path") or "", "fallback": bool(t.get("reason")),
             "disk": disk, "folders": _media_folders(), "curl": storage.curl_ok(),
             "remote": {**{k: v for k, v in storage.SYNC.items() if k != "busy"}, "busy": storage.SYNC["busy"], **store.upload_stats()}}
+
+
+@app.post("/api/storage/format")
+async def storage_format(data: dict):
+    """Efface et formate en ext4 un disque USB (confirmation « EFFACER » obligatoire)."""
+    owner_only()
+    if (data.get("confirm") or "").strip().upper() != "EFFACER":
+        raise HTTPException(400, "Tapez EFFACER pour confirmer")
+    try:
+        msg = await asyncio.to_thread(store.format_usb, data.get("disk") or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"message": msg}
 
 
 @app.post("/api/storage/test")
