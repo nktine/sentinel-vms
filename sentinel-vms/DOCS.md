@@ -45,7 +45,7 @@ Réglages → Caméras → **✎ Zones et lignes** : SENTINEL analyse lui-même 
 ## Stockage et copie distante
 
 Réglages → **Stockage** :
-- **Automatique** (par défaut) : 1) le **disque dur USB** branché sur Home Assistant (monté automatiquement sous `/media/<nom>`) ; 2) sinon la **carte SD insérée dans le Raspberry Pi** (Home Assistant ne la monte pas : SENTINEL la monte lui-même, jamais la carte de démarrage de Home Assistant) ; 3) sinon le **secours** : pause (rien sur le disque de Home Assistant) ou disque de Home Assistant. Bascule automatique au branchement / retrait, notée dans le journal ;
+- **Automatique** (par défaut) : 1) le **disque dur USB** branché sur le Pi (Home Assistant OS ne le monte pas : SENTINEL le monte lui-même ; ext4, exFAT, NTFS… ; après l'avoir branché, redémarrez l'application SENTINEL) ; 2) sinon la **carte SD insérée dans le Raspberry Pi** (Home Assistant ne la monte pas : SENTINEL la monte lui-même, jamais la carte de démarrage de Home Assistant) ; 3) sinon le **secours** : pause (rien sur le disque de Home Assistant) ou disque de Home Assistant. Bascule automatique au branchement / retrait, notée dans le journal ;
 - **rotation** : quand l'espace libre passe sous le minimum (10 % par défaut), les plus anciennes vidéos sont effacées pour laisser la place aux nouvelles ; les 6 dernières heures, les détections et le coffre-fort ne sont jamais touchés. Sur le disque de Home Assistant, 20 % restent toujours libres et l'enregistrement se suspend s'il n'y a plus rien à effacer. « Garder les enregistrements : 0 jour » = remplir le disque puis tourner en boucle ;
 - **cartes SD Reolink** : SENTINEL vérifie toutes les 6 h (ou avec « Vérifier maintenant ») que la caméra écrase ses plus anciens enregistrements quand la carte est pleine, et l'active si besoin (adresse et identifiants de la caméra requis) ;
 - ou un **dossier choisi** dans `/media` : **NAS** ajouté dans Paramètres → Système → Stockage → Ajouter un stockage réseau (usage « Média ») ;
@@ -78,7 +78,7 @@ Réglages → **Stockage** :
 
 | Données | Emplacement | Conservation |
 |---|---|---|
-| Enregistrement | disque USB (`/media/<disque>/sentinel`), carte SD du Pi (`sentinel/`), dossier de `/media` (NAS), ou `/data/recordings` | 0 (jusqu'à disque plein) à 365 jours, avec rotation |
+| Enregistrement | disque USB (`sentinel/` à la racine du disque), carte SD du Pi (`sentinel/`), dossier de `/media` (NAS), ou `/data/recordings` | 0 (jusqu'à disque plein) à 365 jours, avec rotation |
 | Copie distante | S3 ou SFTP | 1 à 365 jours |
 | Détections | `/data/events` | 1 à 365 jours |
 | Coffre-fort | `/data/vault` | jusqu'à suppression manuelle |

@@ -563,7 +563,112 @@ def usb_disks():
             continue
         out.append({"path": str(d), "label": d.name, "fs": fs or "?", "device": source,
                     "total": u.total, "free": u.free})
+    known = {o["device"] for o in out}
+    out += [d for d in usb_block_disks() if d["device"] not in known]
     return sorted(out, key=lambda x: -x["free"])
+
+
+# ---------- disque USB monté par SENTINEL ----------
+# Home Assistant OS ne monte pas les disques USB : SENTINEL les monte lui-même sous /mnt/sentinel-usb/<nom>
+# (config.yaml : devices /dev/sdX, privilège SYS_ADMIN). Jamais le disque de Home Assistant ni une partition système.
+USB_MOUNT = Path(os.getenv("SENTINEL_USB_MOUNT", "/mnt/sentinel-usb"))
+USB_STATE = {}       # périphérique → {"error", "failed_at", "label", "fs"}
+USB_RETRY = 600      # après un échec de montage, nouvel essai 10 min plus tard
+MOUNT_FS = {"ntfs": "ntfs3"}  # pilote noyau (Home Assistant OS 8 et plus)
+
+
+def _usb_mount_point(dev, label):
+    name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (label or Path(dev).name))[:40]
+    return USB_MOUNT / (name or Path(dev).name)
+
+
+def _mount_usb(dev, fs, mp):
+    import subprocess
+    mp.mkdir(parents=True, exist_ok=True)
+    kind = MOUNT_FS.get(fs, fs)
+    opts = "rw,noatime" + (",uid=0,gid=0,umask=077,utf8" if fs in ("vfat", "exfat") else "")
+    attempts = [opts] + ([opts + ",force"] if kind == "ntfs3" else [])  # NTFS mal démonté (Windows) : on force
+    err = ""
+    for o in attempts:
+        r = subprocess.run(["mount", "-t", kind, "-o", o, dev, str(mp)], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            return ""
+        err = (r.stderr or "montage refusé").strip()[:160]
+    return err
+
+
+def usb_block_disks():
+    """Disques USB (/dev/sdX) visibles par SENTINEL : montés au besoin, renvoyés au format de usb_disks()."""
+    import glob
+    import shutil as _sh
+    import time as _t
+    out = []
+    mounts = _mounts()
+    by_source = {}
+    for mp, (src, _fs) in mounts.items():
+        if mp.startswith(str(USB_MOUNT) + "/"):
+            by_source[os.path.realpath(src)] = Path(mp)
+    # disques débranchés : démontage
+    for src, mp in list(by_source.items()):
+        if not os.path.exists(src):
+            try:
+                _umount(mp)
+            except Exception:
+                pass
+            by_source.pop(src)
+            event("storage_changed", f"Disque USB retiré ({Path(src).name})")
+    try:
+        data_dev = DATA.stat().st_dev
+    except OSError:
+        data_dev = None
+    for dev in sorted(glob.glob("/dev/sd[a-z]") + glob.glob("/dev/sd[a-z][0-9]*")):
+        real = os.path.realpath(dev)
+        try:
+            if data_dev is not None and os.stat(dev).st_rdev == data_dev:
+                continue  # disque de Home Assistant
+        except OSError:
+            continue
+        mp = by_source.get(real)
+        info = {}
+        if mp is None:
+            st = USB_STATE.get(dev) or {}
+            if st.get("failed_at") and _t.time() - st["failed_at"] < USB_RETRY:
+                continue
+            info = _blkid(dev)
+            label, fs = info.get("LABEL", ""), info.get("TYPE", "")
+            if not fs or fs not in DISK_FS or label.lower().startswith(SYSTEM_LABELS):
+                continue
+            mp = _usb_mount_point(dev, label)
+            if os.path.ismount(mp):
+                continue
+            err = _mount_usb(dev, fs, mp)
+            if err:
+                first = not st.get("error")
+                USB_STATE[dev] = {"error": err, "failed_at": _t.time(), "label": label, "fs": fs}
+                log.warning("Disque USB %s (%s) : %s", dev, fs, err)
+                if first:
+                    event("storage_error", f"Disque USB {label or Path(dev).name} ({fs}) non monté : {err}")
+                try:
+                    mp.rmdir()
+                except OSError:
+                    pass
+                continue
+            if not _healthy(mp / "sentinel"):
+                _umount(mp)
+                USB_STATE[dev] = {"error": "disque en lecture seule ou illisible", "failed_at": _t.time(),
+                                  "label": label, "fs": fs}
+                event("storage_error", f"Disque USB {label or Path(dev).name} : lecture seule ou illisible")
+                continue
+            USB_STATE[dev] = {"error": "", "failed_at": 0.0, "label": label, "fs": fs}
+            log.info("Disque USB monté : %s (%s, %s) sur %s", dev, label or "sans nom", fs, mp)
+        st = USB_STATE.get(dev) or {}
+        try:
+            u = _sh.disk_usage(mp)
+        except OSError:
+            continue
+        out.append({"path": str(mp), "label": st.get("label") or mp.name, "fs": st.get("fs") or "?",
+                    "device": real, "total": u.total, "free": u.free})
+    return out
 
 
 # ---------- carte SD du Raspberry Pi ----------

@@ -1,5 +1,5 @@
 name: "SENTINEL VMS"
-version: "1.4.0"
+version: "1.4.1"
 slug: "sentinel_vms"
 description: "VMS autonome résidentiel avec vidéo locale, stockage et interface web"
 url: "https://github.com/nktine/sentinel-vms"
@@ -14,9 +14,28 @@ ingress_port: 8099
 ingress_stream: true
 homeassistant_api: true
 hassio_api: true
-# carte SD du lecteur intégré au Raspberry Pi : Home Assistant ne la monte pas, SENTINEL la monte lui-même
+# carte SD du lecteur intégré au Raspberry Pi et disques USB : Home Assistant OS ne les monte pas, SENTINEL les monte
+# lui-même (les périphériques absents sont ignorés par Home Assistant ; brancher un disque demande un redémarrage de l'app)
 devices:
   - /dev/mmcblk0p1
+  - /dev/sda
+  - /dev/sda1
+  - /dev/sda2
+  - /dev/sda3
+  - /dev/sda4
+  - /dev/sda5
+  - /dev/sda6
+  - /dev/sda7
+  - /dev/sda8
+  - /dev/sdb
+  - /dev/sdb1
+  - /dev/sdb2
+  - /dev/sdb3
+  - /dev/sdb4
+  - /dev/sdb5
+  - /dev/sdb6
+  - /dev/sdb7
+  - /dev/sdb8
 privileged:
   - SYS_ADMIN
 apparmor: false
