@@ -1,7 +1,9 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/base:3.24
 FROM ${BUILD_FROM}
+ARG BUILD_VERSION
 
-ENV PYTHONUNBUFFERED=1 \
+ENV SENTINEL_VERSION=${BUILD_VERSION} \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 RUN apk add --no-cache python3 py3-pip ffmpeg tzdata curl e2fsprogs \

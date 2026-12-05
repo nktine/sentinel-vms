@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = "1.4.0"
+VERSION = os.getenv("SENTINEL_VERSION") or "1.4.3"  # BUILD_VERSION fourni par Home Assistant à la construction
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -483,7 +483,9 @@ def shortcut_info(e):
 # ---------------------------------------------------------------- pages
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return (BASE / "index.html").read_text()
+    # numéro de version dans les adresses des fichiers : chaque mise à jour recharge l'interface (pas de cache périmé)
+    return HTMLResponse((BASE / "index.html").read_text().replace("__VERSION__", VERSION),
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/manifest.webmanifest")
@@ -498,8 +500,8 @@ def lovelace_card():
 
 @app.get("/sw.js")
 def pwa_service_worker():
-    return FileResponse(BASE / "sw.js", media_type="application/javascript",
-                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "./"})
+    return Response((BASE / "sw.js").read_text().replace("__VERSION__", VERSION), media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "./"})
 
 
 # ---------------------------------------------------------------- état général
