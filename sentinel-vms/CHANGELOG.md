@@ -1,5 +1,8 @@
 # Journal des modifications
 
+## 1.4.3 — Interface toujours à jour
+- Après une mise à jour, le navigateur pouvait garder l'ancienne interface en cache (adresse des fichiers figée sur 1.4.0) : la version affichée et les adresses suivent maintenant la version installée.
+
 ## 1.4.2 — Disque USB abîmé : formatage
 - Un disque USB que SENTINEL ne peut pas monter (NTFS abîmé ou mal démonté, système de fichiers inconnu) est signalé dans Réglages → Stockage avec un bouton **Préparer pour SENTINEL (efface tout)** : le disque est effacé et formaté en ext4 (étiquette SENTINEL), après confirmation (taper EFFACER). Jamais le disque de Home Assistant.
 - Un montage qui ne répond pas n'est plus réessayé à chaque requête (nouvel essai 10 min plus tard) et ne bloque plus la page Stockage.
