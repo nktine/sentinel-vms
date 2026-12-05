@@ -41,9 +41,29 @@ const hms = (d) => `${hm(d)}:${pad(d.getSeconds())}`;
 function ago(t) { const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000); if (s < 60) return "à l'instant"; if (s < 3600) return `il y a ${Math.round(s / 60)} min`; if (s < 86400) return `il y a ${Math.round(s / 3600)} h`; return `il y a ${Math.round(s / 86400)} j`; }
 function dur(a, b) { const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${pad(s % 60)}`; }
 function toast(msg, ms = 2800) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms); }
+// Adresse de l'application figée au chargement : les appels restent dans le chemin d'ingress de Home Assistant.
+const BASE = new URL(".", location.href);
+// Perte de connexion avec SENTINEL (application redémarrée, session Home Assistant expirée…) : on prévient
+// puis on recharge la page pour obtenir une nouvelle session, au plus une fois par minute.
+const LINK = { fails: 0 };
+function linkLost() {
+  LINK.fails++;
+  if (LINK.fails < 3) return;
+  toast("Connexion à SENTINEL perdue : reconnexion…", 4000);
+  let last = 0; try { last = +sessionStorage.getItem("sentinel.reconnect") || 0; } catch { /* stockage indisponible */ }
+  if (Date.now() - last < 60000) return;
+  try { sessionStorage.setItem("sentinel.reconnect", String(Date.now())); } catch { /* stockage indisponible */ }
+  setTimeout(() => { try { window.top.location.reload(); } catch { location.reload(); } }, 1500);
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
-  let d = {}; try { d = await r.json(); } catch { /* vide */ }
+  let r;
+  try { r = await fetch(new URL(path, BASE), { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } }); }
+  catch (e) { linkLost(); throw new Error("SENTINEL ne répond pas"); }
+  let d = null; try { d = await r.json(); } catch { /* vide */ }
+  // 401/404/502 sans réponse JSON : ce n'est pas SENTINEL qui répond, mais Home Assistant (lien d'ingress périmé).
+  if (!r.ok && d === null && [401, 403, 404, 502, 503].includes(r.status)) { linkLost(); throw new Error("Connexion à SENTINEL perdue"); }
+  LINK.fails = 0;
+  d = d || {};
   if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : (d.detail && d.detail[0] && d.detail[0].msg) || "La requête a échoué");
   return d;
 }
@@ -710,6 +730,7 @@ const SPEEDS = [0.5, 1, 2, 4, 8, 16];
 const ZOOMS = [["24 h", 864e5], ["6 h", 216e5], ["1 h", 36e5], ["15 min", 9e5]];
 const R = () => S.replay;
 async function openReplay() {
+  if (!S.dash?.cameras?.length) await refresh(); // caméras pas encore chargées : sinon la frise resterait vide
   fillCamSelect($("#rCam"), false);
 
   if (R().cam) $("#rCam").value = R().cam; else R().cam = $("#rCam").value;
@@ -1278,7 +1299,7 @@ async function loadMaintenance() {
       <div class="row"><span class="k">FFmpeg</span><span class="pill ${s.ffmpeg ? "good" : "bad"}">${s.ffmpeg ? "Disponible" : "Absent"}</span></div>
       <div class="row"><span class="k">Flux en direct</span><span>${s.live_count}</span></div>
       <div class="row"><span class="k">Enregistrements actifs</span><span>${s.recording_count}</span></div>
-      <div class="row"><span class="k">Stockage</span><div class="bar ${s.disk.percent > 90 ? "alert" : ""}"><i style="width:${s.disk.percent}%"></i></div><span>${gb(s.disk.free)} libres</span></div>
+      <div class="row"><span class="k">Stockage${s.disk.label ? ` · ${esc(s.disk.label)}` : ""}</span><div class="bar ${s.disk.percent > 90 ? "alert" : ""}"><i style="width:${s.disk.percent}%"></i></div><span>${gb(s.disk.free)} libres</span></div>
       <div class="row"><span class="k">Usure du SSD</span>${s.disk_wear == null ? "<span>—</span>" : `<div class="bar ${s.disk_wear >= 80 ? "alert" : ""}"><i style="width:${Math.min(100, s.disk_wear)}%"></i></div><span>${Math.round(s.disk_wear)} %${s.disk_wear >= 80 ? " ⚠" : ""}</span>`}</div>
       <div class="row"><span class="k">Segments archivés</span><span>${s.archive_count}</span></div>`;
     const j = await api("api/journal?limit=150");

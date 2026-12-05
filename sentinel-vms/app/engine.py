@@ -1068,8 +1068,17 @@ async def shutdown():
 
 
 def disk():
-    u = shutil.disk_usage(store.DATA)
-    return {"total": u.total, "used": u.used, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0}
+    """Espace du support où SENTINEL enregistre réellement (disque USB, dossier, carte SD du Pi…),
+    et non celui du disque de Home Assistant."""
+    t = store.rec_target()
+    root = t.get("root") or store.DATA
+    try:
+        u = shutil.disk_usage(root)
+    except OSError:
+        u = shutil.disk_usage(store.DATA)
+        t = {"kind": "local", "label": "Disque de Home Assistant"}
+    return {"total": u.total, "used": u.used, "free": u.free, "percent": round(u.used / u.total * 100, 1) if u.total else 0,
+            "kind": t.get("kind") or "", "label": t.get("label") or ""}
 
 
 def local_tz():

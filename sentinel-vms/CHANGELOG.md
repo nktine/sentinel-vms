@@ -1,5 +1,10 @@
 # Journal des modifications
 
+## 1.4.4 — Relecture et stockage fiables
+- **Relecture vide** : quand le lien avec SENTINEL était perdu (application redémarrée, session Home Assistant expirée), la frise restait vide sans explication alors que les archives existaient. L'interface le détecte maintenant, l'annonce et se reconnecte toute seule.
+- La Relecture attend la liste des caméras avant de charger la frise.
+- **Maintenance → Stockage** affiche le disque où SENTINEL enregistre réellement (disque USB, dossier, carte SD du Pi) et son nom, au lieu du disque de Home Assistant.
+
 ## 1.4.3 — Interface toujours à jour
 - Après une mise à jour, le navigateur pouvait garder l'ancienne interface en cache (adresse des fichiers figée sur 1.4.0) : la version affichée et les adresses suivent maintenant la version installée.
 

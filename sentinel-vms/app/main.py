@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = os.getenv("SENTINEL_VERSION") or "1.4.3"  # BUILD_VERSION fourni par Home Assistant à la construction
+VERSION = os.getenv("SENTINEL_VERSION") or "1.4.4"  # BUILD_VERSION fourni par Home Assistant à la construction
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
