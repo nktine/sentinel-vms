@@ -590,11 +590,94 @@ def _mount_usb(dev, fs, mp):
     attempts = [opts] + ([opts + ",force"] if kind == "ntfs3" else [])  # NTFS mal démonté (Windows) : on force
     err = ""
     for o in attempts:
-        r = subprocess.run(["mount", "-t", kind, "-o", o, dev, str(mp)], capture_output=True, text=True, timeout=30)
+        try:
+            r = subprocess.run(["mount", "-t", kind, "-o", o, dev, str(mp)], capture_output=True, text=True, timeout=45)
+        except subprocess.TimeoutExpired:
+            return "le montage ne répond pas (système de fichiers abîmé ?)"
+        except OSError as exc:
+            return f"montage impossible ({exc})"
         if r.returncode == 0:
             return ""
         err = (r.stderr or "montage refusé").strip()[:160]
-    return err
+    return err + (" (système de fichiers abîmé ?)" if kind == "ntfs3" else "")
+
+
+def _disk_of(dev):
+    """/dev/sda5 → sda (disque entier), d'après /sys."""
+    name = Path(dev).name
+    try:
+        real = Path("/sys/class/block", name).resolve()
+        if (real / "partition").exists():
+            return real.parent.name
+    except OSError:
+        pass
+    return name
+
+
+def _disk_size(disk):
+    try:
+        return int(Path("/sys/class/block", disk, "size").read_text()) * 512
+    except (OSError, ValueError):
+        return 0
+
+
+def _ha_disk():
+    """Disque entier qui porte les données de Home Assistant (jamais formaté)."""
+    try:
+        st = DATA.stat().st_dev
+        node = Path(f"/sys/dev/block/{os.major(st)}:{os.minor(st)}").resolve()
+        return node.parent.name if (node / "partition").exists() else node.name
+    except OSError:
+        return ""
+
+
+def usb_problems():
+    """Disques USB vus mais inutilisables (montage refusé, abîmé…) : proposés au formatage dans Réglages → Stockage."""
+    out = []
+    for dev, st in sorted(USB_STATE.items()):
+        if st.get("error") and os.path.exists(dev):
+            disk = _disk_of(dev)
+            out.append({"device": dev, "disk": disk, "label": st.get("label") or "", "fs": st.get("fs") or "",
+                        "error": st["error"], "size": _disk_size(disk)})
+    return out
+
+
+FORMAT_STATE = {"busy": False}
+
+
+def format_usb(disk):
+    """Efface tout le disque USB et le formate en ext4 (étiquette SENTINEL). Renvoie un message, lève ValueError."""
+    import re
+    import subprocess
+    if not re.fullmatch(r"sd[a-z]", disk or "") or not os.path.exists(f"/dev/{disk}"):
+        raise ValueError("Disque inconnu")
+    if disk == _ha_disk():
+        raise ValueError("C'est le disque de Home Assistant : refusé")
+    if FORMAT_STATE["busy"]:
+        raise ValueError("Formatage déjà en cours")
+    FORMAT_STATE["busy"] = True
+    try:
+        for mp, (src, _fs) in _mounts().items():
+            if Path(os.path.realpath(src)).name.startswith(disk):
+                if not mp.startswith(str(USB_MOUNT) + "/"):
+                    raise ValueError(f"Une partition de ce disque est utilisée ailleurs ({mp}) : refusé")
+                _umount(Path(mp))
+        dev = f"/dev/{disk}"
+        steps = [["dd", "if=/dev/zero", f"of={dev}", "bs=1M", "count=16", "conv=fsync"],
+                 ["mkfs.ext4", "-F", "-q", "-L", "SENTINEL", "-m", "0", "-T", "largefile", dev]]
+        for cmd in steps:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                raise ValueError(f"{cmd[0]} : {(r.stderr or 'échec').strip()[:200]}")
+        subprocess.run(["blockdev", "--rereadpt", dev], capture_output=True, timeout=30)
+        for k in [k for k in USB_STATE if Path(k).name.startswith(disk)]:
+            USB_STATE.pop(k, None)
+        reset_root()
+        event("storage_changed", f"Disque USB {disk} formaté pour SENTINEL (ext4)")
+        log.info("Disque USB %s formaté en ext4", dev)
+        return "Disque formaté. SENTINEL va l'utiliser dans quelques secondes."
+    finally:
+        FORMAT_STATE["busy"] = False
 
 
 def usb_block_disks():
@@ -636,6 +719,8 @@ def usb_block_disks():
                 continue
             info = _blkid(dev)
             label, fs = info.get("LABEL", ""), info.get("TYPE", "")
+            if fs and fs not in DISK_FS:
+                continue
             if not fs or fs not in DISK_FS or label.lower().startswith(SYSTEM_LABELS):
                 continue
             mp = _usb_mount_point(dev, label)

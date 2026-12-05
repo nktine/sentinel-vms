@@ -4,7 +4,7 @@ FROM ${BUILD_FROM}
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-RUN apk add --no-cache python3 py3-pip ffmpeg tzdata curl \
+RUN apk add --no-cache python3 py3-pip ffmpeg tzdata curl e2fsprogs \
     && python3 -m pip install --no-cache-dir --break-system-packages \
        fastapi==0.115.12 uvicorn==0.34.2 pydantic==2.11.4 websockets==13.1
 

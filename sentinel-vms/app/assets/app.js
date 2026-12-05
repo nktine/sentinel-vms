@@ -1456,9 +1456,12 @@ function renderSettings() {
     const now = X.kind ? `<div class="assist ${X.kind === "camera_sd" || X.fallback ? "warn" : ""}" style="margin:0 0 12px"><div><b>En service : ${esc(X.label || kindTxt[X.kind] || "")}</b><span>${
       X.kind === "camera_sd" ? `${esc(X.reason || "")} : enregistrement continu en pause, rien n'est écrit sur le disque de Home Assistant (les cartes SD des caméras, elles, continuent). Les détections et le coffre-fort restent gardés.`
       : `${esc(X.root)}${X.disk ? ` · ${gb(X.disk.free)} libres sur ${gb(X.disk.total)} · rotation sous ${gb(X.disk.min_free)} libres` : ""}${X.reason ? ` · ${esc(X.reason)}` : ""}`}</span></div></div>` : "";
+    const probs = (X.usb_problems || []).filter((d, i, all) => all.findIndex((e) => e.disk === d.disk) === i);
+    const probRows = probs.map((d) => `<div class="testline"><span class="pill bad">!</span><span><b>Disque USB ${esc(d.disk)}</b>${d.size ? ` · ${gb(d.size)}` : ""}${d.fs ? ` · ${esc(d.fs)}` : ""} · ${esc(d.error)}</span><span class="spacer"></span><button type="button" class="btn" data-usbformat="${esc(d.disk)}" ${X.formatting ? "disabled" : ""}>${X.formatting ? "Formatage…" : "Préparer pour SENTINEL (efface tout)"}</button></div>`).join("");
     const sdRows = (X.sd || []).map((d) => `<div class="testline"><span class="pill ${d.overwrite ? "good" : d.overwrite === false ? "bad" : ""}">${d.overwrite ? "✓" : d.overwrite === false ? "✕" : "?"}</span><span><b>${esc(d.name)}</b> · ${esc(d.message)}</span></div>`).join("");
     html = `${step(1, "Où enregistrer", "En automatique : le disque dur USB branché sur Home Assistant en priorité, sinon la carte SD insérée dans le Raspberry Pi (montée par SENTINEL), sinon le secours choisi. Dans tous les cas, les plus anciennes vidéos sont écrasées quand le support est presque plein.")}
       ${now}
+      ${probRows}
       ${radios("storage.target", target, [["auto", "Automatique", `${usb.length ? `Disque USB : ${usb.map((d) => `${esc(d.label)} (${gb(d.free)} libres)`).join(", ")}` : "Aucun disque USB"} · ${X.pi_sd?.device && !X.pi_sd.error ? `carte SD du Pi : ${esc(X.pi_sd.label || X.pi_sd.device)}` : "carte SD du Pi : " + esc(X.pi_sd?.error || "non utilisée")}`], ["folder", "Dossier choisi", "Partage réseau (NAS en SMB/NFS) ajouté dans Home Assistant, usage « Média »."], ["local", "Disque de Home Assistant", "Déconseillé : partage le disque du système (20 % toujours gardés libres)."]])}
       <div class="sub">Ni disque USB ni carte SD dans le Pi</div>
       ${radios("storage.fallback", st.fallback || "camera_sd", [["camera_sd", "Pause", "Rien sur le disque de Home Assistant ; les caméras gardent leur propre carte SD."], ["local", "Disque de Home Assistant", "Avec rotation, 20 % toujours gardés libres."]])}
@@ -1558,6 +1561,15 @@ $("#settingsBody").addEventListener("submit", async (e) => {
 });
 $("#settingsBody").addEventListener("click", async (e) => {
   const rt = e.target.closest("[data-rtest]");
+  const uf = e.target.closest("[data-usbformat]");
+  if (uf) {
+    const disk = uf.dataset.usbformat;
+    const c = prompt(`Tout le contenu du disque USB ${disk} sera effacé définitivement, puis le disque sera formaté pour SENTINEL (ext4).\n\nTapez EFFACER pour confirmer :`);
+    if ((c || "").trim().toUpperCase() !== "EFFACER") { toast("Formatage annulé"); return; }
+    uf.disabled = true; uf.textContent = "Formatage…";
+    try { const r = await post("api/storage/format", { disk, confirm: "EFFACER" }); toast(r.message, 5000); } catch (er) { toast(er.message, 6000); }
+    S.stor = null; renderSettings(); return;
+  }
   if (rt) { const f = $("#globalForm"); const d = formData(f).storage?.remote || {}; rt.disabled = true; rt.textContent = "Test…"; try { const r = await post("api/storage/test", d); toast(r.message); } catch (er) { toast(er.message); } rt.disabled = false; rt.textContent = "Tester"; return; }
   const sdc = e.target.closest("[data-sdcheck]");
   if (sdc) { sdc.disabled = true; sdc.textContent = "Vérification…"; try { const r = await post("api/storage/sd-check"); S.stor = { ...(S.stor || {}), sd: r.sd }; toast(r.sd.length ? "Cartes SD vérifiées" : "Aucune caméra Reolink"); renderSettings(); } catch (er) { toast(er.message); sdc.disabled = false; sdc.textContent = "Vérifier maintenant"; } return; }
