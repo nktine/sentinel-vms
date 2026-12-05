@@ -1,5 +1,9 @@
 # Journal des modifications
 
+## 1.4.1 — Disque USB monté par SENTINEL
+- **Disque dur USB** : Home Assistant OS ne monte pas les disques USB, SENTINEL ne les voyait donc pas. SENTINEL les monte désormais lui-même (ext4, exFAT, FAT, NTFS via le pilote noyau, y compris un NTFS mal démonté par Windows), jamais le disque de Home Assistant ni une partition système. L'application demande l'accès à `/dev/sda`, `/dev/sdb` et leurs partitions. Après avoir branché un disque, redémarrez l'application.
+- Disque retiré : démontage propre et retour au support suivant (carte SD du Pi ou secours).
+
 ## 1.4.0 — Recherche IA
 - **Recherche en langage courant** dans les Événements : « personne avec un pull bleu hier soir sur le jardin ». L'IA traduit la phrase en filtres (tenue et couleurs avec synonymes, caméra, période, catégorie), puis SENTINEL compare localement avec les détections : rien de lourd sur la machine. Résultats classés « Correspond », « Possible » ou « Partiel ».
 - **Signalement** ajouté à l'analyse IA de chaque détection : vêtements et couleurs de chaque personne, véhicules (type, couleur, logo), fiabilité des couleurs (vision de nuit).
