@@ -26,7 +26,7 @@ if ha.container_env("TZ") and not os.getenv("TZ"):
 if hasattr(time, "tzset"):
     time.tzset()
 
-VERSION = os.getenv("SENTINEL_VERSION") or "1.4.4"  # BUILD_VERSION fourni par Home Assistant à la construction
+VERSION = os.getenv("SENTINEL_VERSION") or "1.4.5"  # BUILD_VERSION fourni par Home Assistant à la construction
 BASE = Path(__file__).resolve().parent
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("sentinel")
@@ -1187,6 +1187,7 @@ class RemotePlayback(BaseModel):
     at: str
     source: Literal["camera", "nvr"] = "camera"
     hevc: bool = True  # le navigateur sait-il lire le H.265 ?
+    ha_origin: bool = False  # page ouverte dans Home Assistant : le navigateur peut lire les flux de Home Assistant
 
 
 @app.post("/api/replay/remote")
@@ -1203,10 +1204,11 @@ async def replay_remote(req: RemotePlayback):
     if req.source == "camera" and store.is_reolink(c):
         # carte SD Reolink : relue via l'intégration Reolink de Home Assistant
         try:
-            url, start, nxt = await engine.start_reolink_playback(c, at, req.hevc)
+            r = await engine.start_reolink_playback(c, at, req.hevc, browser_direct=req.ha_origin)
         except RuntimeError as exc:
             raise HTTPException(404, str(exc))
-        return {"ok": True, "url": url, "start": start.isoformat(), "next": nxt.isoformat() if nxt else None}
+        return {"ok": True, "url": r["url"], "start": r["start"].isoformat(), "offset": r["offset"], "direct": r["direct"],
+                "next": r["next"].isoformat() if r["next"] else None}
     if req.source == "camera" and not store.configured(c):
         raise HTTPException(400, "Caméra non configurée.")
     try:

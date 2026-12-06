@@ -371,6 +371,15 @@ async def reolink_sd_files(c, day, tz, stream="main"):
     return files
 
 
+async def resolve_media(media_content_id):
+    """(adresse relative à Home Assistant, type MIME) d'un média, telle que le navigateur peut la lire."""
+    res = await ws_command({"type": "media_source/resolve_media", "media_content_id": media_content_id})
+    url = (res or {}).get("url") or ""
+    if not url.startswith("/"):
+        raise HAError("Lien de lecture inattendu renvoyé par Home Assistant.")
+    return url, (res or {}).get("mime_type") or ""
+
+
 async def media_sources(media_content_id):
     """Adresses internes d'un média Home Assistant, de la plus sûre à la plus simple : [(url, en-tête ou "")].
     1) via le proxy du Supervisor avec le jeton de l'application ; 2) directement sur Home Assistant avec le lien signé."""

@@ -1,5 +1,9 @@
 # Journal des modifications
 
+## 1.4.5 — Relecture qui démarre vraiment
+- **Archives SENTINEL : écran noir** : les segments étaient en MP4 fragmenté sans index ; pour s'y placer, le navigateur devait les parcourir morceau par morceau à travers Home Assistant, et rien ne s'affichait. Chaque segment terminé est maintenant réécrit (sans réencodage, en tâche de fond) en MP4 classique indexé : la lecture démarre tout de suite. Les archives existantes sont converties petit à petit (6 toutes les 30 s).
+- **Carte SD Reolink : écran noir** : Home Assistant fournit déjà l'enregistrement en flux HLS ; le navigateur le lit maintenant directement, au lieu de passer par FFmpeg sur le Pi (qui échouait avec « Connection refused »). En cas d'échec, le message donne toutes les erreurs rencontrées.
+
 ## 1.4.4 — Relecture et stockage fiables
 - **Relecture vide** : quand le lien avec SENTINEL était perdu (application redémarrée, session Home Assistant expirée), la frise restait vide sans explication alors que les archives existaient. L'interface le détecte maintenant, l'annonce et se reconnecte toute seule.
 - La Relecture attend la liste des caméras avant de charger la frise.

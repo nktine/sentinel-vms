@@ -805,11 +805,13 @@ async function remotePlay(when, keepReverse) {
   const v = $("#rVideo"); if (!keepReverse) stopReverse();
   $("#rEmpty").classList.remove("hidden"); $("#rEmpty").textContent = "Recherche de l'enregistrement…";
   try {
-    const r = await post("api/replay/remote", { camera_id: R().cam, at: new Date(when).toISOString(), source: R().src, hevc: HEVC_OK });
+    const r = await post("api/replay/remote", { camera_id: R().cam, at: new Date(when).toISOString(), source: R().src, hevc: HEVC_OK,
+                                                ha_origin: location.pathname.includes("/api/hassio_ingress/") });
     R().remote = { start: new Date(r.start).getTime(), cam: R().cam, next: r.next ? new Date(r.next) : null };
     if (R().hls) { R().hls.destroy(); R().hls = null; }
-    if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 120, maxMaxBufferLength: 300 }); R().hls = h; h.loadSource(r.url); h.attachMedia(v); }
-    else v.src = r.url;
+    const off = +r.offset || 0; // flux HLS de Home Assistant : il commence au début du fichier, on se place à l'instant voulu
+    if (window.Hls && Hls.isSupported()) { const h = new Hls({ maxBufferLength: 120, maxMaxBufferLength: 300, startPosition: off > 1 ? off : -1 }); R().hls = h; h.loadSource(r.url); h.attachMedia(v); }
+    else { v.src = r.url; if (off > 1) v.addEventListener("loadedmetadata", () => { v.currentTime = off; }, { once: true }); }
     v.dataset.src = ""; R().seg = -1;
     v.onplaying = () => $("#rEmpty").classList.add("hidden");
     // carte SD Reolink : un fichier par enregistrement, on enchaîne sur le suivant à la fin
