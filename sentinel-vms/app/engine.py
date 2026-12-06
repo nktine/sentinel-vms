@@ -169,7 +169,7 @@ async def start_playback(c, source, at, hevc_ok=True):
     raise RuntimeError(explain_playback(last, source, c))
 
 
-async def start_reolink_playback(c, at, hevc_ok=True):
+async def start_reolink_playback(c, at, hevc_ok=True, browser_direct=False):
     """Relecture de la carte SD d'une caméra Reolink, via l'intégration Reolink de Home Assistant (la caméra ne
     propose pas la relecture RTSP). Lit l'enregistrement qui couvre l'instant demandé, ou le suivant de la journée.
     Renvoie (url HLS, début réel de la lecture, début de l'enregistrement suivant ou None)."""
@@ -185,6 +185,18 @@ async def start_reolink_playback(c, at, hevc_ok=True):
                            "(réglez l'enregistrement continu dans l'appli Reolink pour couvrir toute la journée).")
     offset = max(0.0, (t - pick["start"]).total_seconds())
     later = [f for f in files if f["start"] >= pick["end"] - timedelta(seconds=2) and f is not pick]
+    nxt = later[0]["start"] if later else None
+    hevc = (c.get("codec") or "") in ("hevc", "h265")
+    if browser_direct and (hevc_ok or not hevc):
+        # Home Assistant fournit déjà un flux HLS de l'enregistrement (/api/reolink/hls/…) : le navigateur le lit
+        # directement, sans passer par FFmpeg sur le Pi. Le début renvoyé est celui du fichier ; le navigateur
+        # se place ensuite à `offset` secondes.
+        try:
+            url, mime = await ha.resolve_media(pick["id"])
+        except ha.HAError as exc:
+            raise RuntimeError(str(exc))
+        if "mpegurl" in mime.lower() or url.split("?", 1)[0].endswith(".m3u8"):
+            return {"url": url, "start": pick["start"], "next": nxt, "offset": offset, "direct": True}
     try:
         sources = await ha.media_sources(pick["id"])
     except ha.HAError as exc:
@@ -194,8 +206,8 @@ async def start_reolink_playback(c, at, hevc_ok=True):
     outdir.mkdir(parents=True, exist_ok=True)
     playlist = outdir / "index.m3u8"
     errlog = outdir / "ffmpeg.log"
-    hevc = (c.get("codec") or "") in ("hevc", "h265")
     last = ""
+    errors = []
     for src, header in sources:
         async with LOCK:
             await stop_process(key)
@@ -221,7 +233,8 @@ async def start_reolink_playback(c, at, hevc_ok=True):
         for _ in range(120):
             if playlist.exists() and playlist.stat().st_size > 0:
                 start = pick["start"] + timedelta(seconds=offset if offset > 1 else 0)
-                return (f"media/live/{quote(c['id'])}/pb/index.m3u8", start, later[0]["start"] if later else None)
+                return {"url": f"media/live/{quote(c['id'])}/pb/index.m3u8", "start": start, "next": nxt, "offset": 0,
+                        "direct": False}
             if not running(key):
                 break
             await asyncio.sleep(0.25)
@@ -231,6 +244,9 @@ async def start_reolink_playback(c, at, hevc_ok=True):
         except (OSError, IndexError):
             last = last or ""
         last = re.sub(r"authSig=[^&\s]+", "authSig=***", last.replace(ha.TOKEN, "***") if ha.TOKEN else last)
+        if last:
+            errors.append(last)
+    last = " / ".join(dict.fromkeys(errors)) or last  # toutes les erreurs, pas seulement la dernière tentative
     last = last.replace(ha.TOKEN, "***") if ha.TOKEN else last
     log.warning("Relecture carte SD Reolink %s : %s", c["id"], last or "aucune image")
     store.event("playback_failed", f"Relecture impossible (carte SD via Home Assistant) : {last or 'aucune image'}", c["id"])
@@ -1015,6 +1031,8 @@ async def slow_loop():
             if tick % 4 == 0:  # ~1 min
                 await asyncio.to_thread(storage.prune_motion, recording_start)
                 await asyncio.to_thread(storage.enforce_all)
+            if tick % 2 == 1 and not storage.FINALIZE["busy"]:  # ~30 s, en arrière-plan : segments terminés → MP4 indexé
+                asyncio.create_task(asyncio.to_thread(storage.finalize_segments))
             if tick % 1440 == 3:  # ~6 h : cartes SD Reolink en écrasement automatique
                 asyncio.create_task(storage.check_sd_overwrite())
             if tick % 240 == 5:  # ~1 h : usure du SSD de Home Assistant

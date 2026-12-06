@@ -375,3 +375,85 @@ async def check_sd_overwrite():
             continue
         ok, msg = await asyncio.to_thread(reolink_sd_overwrite, c, bool(st.get("sd_overwrite", True)))
         SD_STATE[c["id"]] = {"overwrite": ok, "message": msg, "checked": store.now(), "name": c["name"]}
+
+
+# ---------------------------------------------------------------- archives lisibles par le navigateur
+# Les segments sont écrits en MP4 fragmenté (lisible même si l'enregistrement est coupé net), mais sans index :
+# pour s'y placer, le navigateur doit parcourir le fichier morceau par morceau, une requête à chaque fois. À travers
+# l'ingress de Home Assistant, cela prend plusieurs minutes et l'écran reste noir. Une fois un segment terminé,
+# on le réécrit (copie sans réencodage) en MP4 classique avec l'index au début : la lecture démarre aussitôt.
+FINALIZE = {"busy": False, "done": 0, "failed": set()}
+
+
+def is_fragmented(path):
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(65536)
+    except OSError:
+        return False
+    return b"mvex" in head or (b"moof" in head and b"stco" not in head)
+
+
+def finalize_segments(limit=6, settle=45):
+    """Réécrit au plus `limit` segments terminés (plus récents d'abord) ; garde leur date de modification, qui
+    sert d'heure de fin dans la relecture."""
+    import os
+    import subprocess
+    if FINALIZE["busy"] or not shutil.which("ffmpeg"):
+        return 0
+    FINALIZE["busy"] = True
+    done = 0
+    try:
+        now = time.time()
+        todo = []
+        for c in store.cameras():
+            files = store.archive_files(c["id"])
+            if files:  # restes d'une réécriture interrompue
+                for old in files[0].parent.glob(".*.mp4.part"):
+                    try:
+                        if now - old.stat().st_mtime > 600:
+                            old.unlink()
+                    except OSError:
+                        pass
+            for i, f in enumerate(files):
+                try:
+                    st = f.stat()
+                except OSError:
+                    continue
+                # le dernier segment est peut-être encore en cours d'écriture : seulement s'il ne bouge plus depuis 10 min
+                if (i == len(files) - 1 and now - st.st_mtime < 600) or now - st.st_mtime < settle or st.st_size == 0 or str(f) in FINALIZE["failed"]:
+                    continue
+                todo.append((f.name, f, st))
+        todo.sort(key=lambda x: x[0], reverse=True)  # les plus récents d'abord : ce sont ceux qu'on relit
+        for _, f, st in todo:
+            if done >= limit:
+                break
+            if not is_fragmented(f):
+                continue
+            tmp = f.with_name("." + f.name + ".part")
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(f), "-map", "0:v:0", "-c", "copy",
+                   "-movflags", "+faststart", "-f", "mp4", str(tmp)]
+            if shutil.which("nice"):
+                cmd = ["nice", "-n", "15"] + cmd
+            try:
+                r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+                ok = r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0
+                if ok and f.exists():  # pas effacé entre-temps (rotation, mode mouvement)
+                    os.utime(tmp, (st.st_atime, st.st_mtime))
+                    os.replace(tmp, f)
+                    done += 1
+                else:
+                    FINALIZE["failed"].add(str(f))
+                    log.warning("Segment %s non réécrit : %s", f.name, (r.stderr or b"").decode("utf-8", "replace")[-200:])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                FINALIZE["failed"].add(str(f))
+                log.warning("Segment %s non réécrit : %s", f.name, type(exc).__name__)
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        FINALIZE["done"] += done
+    finally:
+        FINALIZE["busy"] = False
+    return done
